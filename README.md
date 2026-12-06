@@ -20,13 +20,24 @@ Runs on your own machine. Nothing leaves it.
   it at, and cropped away from the tabletop — no manual cropping. If no
   card-shaped outline is found, the photo is kept whole rather than guessed at,
   and you can switch auto-crop off entirely.
+- **…and a crop you can take over.** Auto-crop is a starting point, not a
+  verdict. **Edit crop** puts four draggable corners on the original photo
+  (arrow keys nudge, Shift nudges further); **Auto crop** puts them back where
+  the detector had them, **Whole photo** keeps the shot as-is, and **Rotate**
+  turns it a quarter at a time. Every re-cut comes off the untouched original,
+  so adjusting twice never gives you a crop of a crop.
+- **Remove and retake in place.** Throw a photo away and drop another without
+  leaving the form, on a new card or an existing one. Removing a saved photo
+  shows a *Keep it* undo until you save.
 - **OCR assist across both sides.** The front usually carries the name, the back
   the links and email, so the two readings are merged into one suggestion: name
   from the front, links unioned from both, tags from either. Straightening the
   card first measurably improves it — a test photo read as `Mariso) Vega` whole
   and `Marisol Vega` cropped. Runs locally — see *Privacy* below.
-- **Tags.** Free-form and multi-select: `prints`, `acrylic charms`, `jjk`,
-  `commissions open`, whatever you like. Rename one and it updates everywhere.
+- **Tags as chips.** Type a tag, press Enter, and it becomes a chip you can
+  drop again with one click; the tags already in your library sit underneath as
+  chips to reuse. `prints`, `acrylic charms`, `jjk`, `commissions open`,
+  whatever you like. Rename one and it updates everywhere.
 - **Per-artist wish lists.** One artist can have one item or fifteen, each with
   its own link, price, priority and status (`want` / `bought` / `sold out` /
   `passed`).
@@ -94,9 +105,10 @@ service. Specifically:
   server, gets resized by Pillow and read by Tesseract, and is written to
   `./data/uploads`. That is the whole journey.
 
-You can verify this yourself — the check runs the real pipeline, auto-crop and
-OCR both, inside a network namespace with no interfaces at all, so it would fail
-if anything tried to phone home:
+You can verify this yourself — the check runs the real pipeline inside a network
+namespace with no interfaces at all: auto-crop, the staging store that holds
+your original while you drag the corners, and OCR. It would fail if any of them
+tried to phone home:
 
 ```bash
 sudo ./tools/check_offline.sh path/to/a-card-photo.jpg
@@ -200,6 +212,7 @@ app/
   importer.py    CSV column guessing and merge-on-import
   exporter.py    the four CSV shapes
   images.py      upload handling, resizing, thumbnails
+  staging.py     holds the untouched original while the crop is being adjusted
   templates/     Jinja2
   static/        one stylesheet, one script, no dependencies
 tools/

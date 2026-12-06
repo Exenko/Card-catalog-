@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% set nav = "library" %}
 {% set editing = artist is not none %}
+{% set sides = [('front', 'Front', 'name, shop, the artwork', artist.card_front if editing else ''),
+                ('back',  'Back',  'usually links and email',  artist.card_back  if editing else '')] %}
 {% block title %}{{ 'Edit ' ~ artist.name if editing else 'Add a card' }} &middot; CardCatalog{% endblock %}
 {% block body %}
 
@@ -17,34 +19,94 @@
 <form method="post" action="{{ '/artists/' ~ artist.id if editing else '/artists' }}"
       enctype="multipart/form-data">
 
-  {% if not editing %}
-  <div class="section">
-    <h2>Scan the card</h2>
+  <div class="section" id="scan-section">
+    <h2>Card photos</h2>
     <p class="muted" style="margin-top:0">
       Drop a photo of each side. The card is found in the photo, straightened and
       cropped out of the background for you, then read. Most art cards put the
       name on the front and the links on the back, so scanning both fills in the
-      most. Everything stays editable &mdash; OCR on a hand-lettered card is a
-      starting point, not gospel.
+      most. Nothing is locked in &mdash; you can nudge the corners, rotate, keep
+      the whole photo, or throw a shot away and take another without leaving
+      this page.
     </p>
 
+    <label class="row" style="margin:-.2rem 0 .9rem;gap:.45rem;cursor:pointer">
+      <input type="hidden" name="autocrop" value="0">
+      <input type="checkbox" name="autocrop" id="autocrop" value="1" checked
+             style="width:auto;box-shadow:none">
+      <span class="hint" style="font-size:.84rem">
+        Find and straighten the card by itself. If no card-shaped outline is
+        found, the photo is kept whole.
+      </span>
+    </label>
+
     <div class="scan-grid">
-      <div class="scan-side">
-        <label class="drop" id="drop-front" for="pick-front">
-          <strong>Front</strong>
-          <div class="small">name, shop, the artwork</div>
+      {% for key, label, blurb, saved in sides %}
+      <div class="scan-side" data-side="{{ key }}">
+        <div class="slot-head">
+          <strong>{{ label }}</strong>
+          <span class="small">{{ blurb }}</span>
+        </div>
+
+        <input type="hidden" name="{{ key }}_token" value="" data-role="token">
+        {% if saved %}
+        <label class="hint remove-saved" data-role="remove-label">
+          <input type="checkbox" name="remove_card_{{ key }}" value="1"
+                 data-role="remove-flag" style="width:auto;box-shadow:none">
+          Remove this photo when I save
         </label>
-        <input type="file" id="pick-front" accept="image/*" hidden>
-        <div class="scan-preview" id="prev-front"></div>
+        {% endif %}
+
+        {% if saved %}
+        <div class="photo-have" data-role="saved">
+          <img src="/uploads/{{ thumb(saved) }}" alt="Saved {{ label|lower }} of the card">
+          <div class="photo-actions">
+            <button type="button" class="btn btn-sm" data-act="replace">Replace</button>
+            <button type="button" class="btn btn-sm btn-danger" data-act="forget">Remove</button>
+          </div>
+        </div>
+        {% endif %}
+
+        <div data-role="input-wrap"{% if saved %} hidden{% endif %}>
+          <label class="drop" data-role="drop" for="pick-{{ key }}">
+            <strong>{{ 'Replace the ' ~ label|lower if saved else 'Drop a photo' }}</strong>
+            <div class="small">or click to choose a file</div>
+          </label>
+          <input type="file" id="pick-{{ key }}" name="card_{{ key }}" accept="image/*"
+                 data-role="pick" class="plain-pick">
+        </div>
+
+        <div class="photo-stage" data-role="stage" hidden>
+          <div class="scan-preview" data-role="preview"></div>
+          <div class="photo-actions">
+            <button type="button" class="btn btn-sm" data-act="crop">Edit crop</button>
+            <button type="button" class="btn btn-sm" data-act="auto"
+                    title="Put the corners back where they were found">Auto crop</button>
+            <button type="button" class="btn btn-sm" data-act="whole">Whole photo</button>
+            <button type="button" class="btn btn-sm" data-act="rotate">Rotate</button>
+            <button type="button" class="btn btn-sm btn-danger" data-act="remove">Remove</button>
+          </div>
+        </div>
+
+        <div class="crop-editor" data-role="editor" hidden>
+          <div class="crop-canvas" data-role="canvas">
+            <img data-role="full" alt="The whole photo, with the card's corners marked">
+            <svg class="crop-lines" viewBox="0 0 100 100" preserveAspectRatio="none"
+                 aria-hidden="true" focusable="false">
+              <polygon data-role="poly" points="10,10 90,10 90,90 10,90"></polygon>
+            </svg>
+          </div>
+          <p class="hint" data-role="crop-hint">
+            Drag each corner onto a corner of the card. Arrow keys nudge a
+            selected corner; hold Shift for bigger steps.
+          </p>
+          <div class="photo-actions">
+            <button type="button" class="btn btn-sm btn-primary" data-act="apply">Use these corners</button>
+            <button type="button" class="btn btn-sm" data-act="cancel">Cancel</button>
+          </div>
+        </div>
       </div>
-      <div class="scan-side">
-        <label class="drop" id="drop-back" for="pick-back">
-          <strong>Back</strong>
-          <div class="small">usually links and email</div>
-        </label>
-        <input type="file" id="pick-back" accept="image/*" hidden>
-        <div class="scan-preview" id="prev-back"></div>
-      </div>
+      {% endfor %}
     </div>
 
     <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
@@ -53,7 +115,6 @@
       <pre id="ocr-raw"></pre>
     </details>
   </div>
-  {% endif %}
 
   <div class="section">
     <h2>The artist</h2>
@@ -62,11 +123,8 @@
         <label for="f-name">Name or booth name <span class="muted">(required)</span></label>
         <input id="f-name" type="text" name="name" required
                value="{{ artist.name if editing else '' }}" placeholder="Yuki Tanaka">
-      </div>
-      <div class="field">
-        <label for="f-shop">Shop name</label>
-        <input id="f-shop" type="text" name="shop_name"
-               value="{{ artist.shop_name if editing else '' }}" placeholder="Moonlit Press">
+        <span class="hint">Whatever you'd look for them under &mdash; their own name,
+          their shop, or &ldquo;the one with the fox prints&rdquo;.</span>
       </div>
       <div class="field">
         <label for="f-handle">Handle</label>
@@ -98,16 +156,34 @@
         <input id="f-booth" type="text" name="booth"
                value="{{ artist.booth if editing else '' }}" placeholder="AA-114">
       </div>
-      <div class="field">
-        <label for="f-tags">Tags</label>
-        <input id="f-tags" type="text" name="tags" value="{{ tags|join(', ') }}"
-               placeholder="prints, acrylic charms, genshin">
-        <span class="hint">Comma separated. New tags are created as you type them.</span>
-      </div>
     </div>
+
+    <div class="field" style="margin-top:1rem">
+      <label for="f-tags-entry">Tags</label>
+      <div class="chips" id="tag-chips" data-role="chips" hidden></div>
+      <input id="f-tags-entry" type="text" name="tags" value="{{ tags|join(', ') }}"
+             autocomplete="off" list="tag-pool"
+             placeholder="prints, acrylic charms, genshin">
+      <datalist id="tag-pool">
+        {% for t in all_tags %}<option value="{{ t.name }}"></option>{% endfor %}
+      </datalist>
+      <span class="hint" id="tag-hint">Comma separated. New tags are created as you type them.</span>
+    </div>
+
+    <details class="also" {{ 'open' if editing and artist.shop_name else '' }}>
+      <summary>Shop name, if it's different</summary>
+      <div class="field" style="margin-top:.5rem">
+        <label for="f-shop">Shop name</label>
+        <input id="f-shop" type="text" name="shop_name"
+               value="{{ artist.shop_name if editing else '' }}" placeholder="Moonlit Press">
+        <span class="hint">Only worth filling in when the shop is branded separately
+          from the name above &mdash; otherwise leave it empty.</span>
+      </div>
+    </details>
+
     <div class="field" style="margin-top:1rem">
       <label for="f-notes">Notes</label>
-      <textarea id="f-notes" name="notes"
+      <textarea id="f-notes" name="notes" data-grow
         placeholder="Email, what their table looked like, what you nearly bought...">{{ artist.notes if editing else '' }}</textarea>
     </div>
   </div>
@@ -119,7 +195,8 @@
       {% for l in links %}
         <div class="link-row">
           <input type="text" name="link_label" value="{{ l.label }}" placeholder="Label">
-          <input type="text" name="link_url" value="{{ l.url }}" placeholder="https://...">
+          <textarea name="link_url" rows="1" data-grow spellcheck="false"
+                    placeholder="https://...">{{ l.url }}</textarea>
           <button type="button" class="btn btn-sm btn-danger remove-link"
                   aria-label="Remove this link">Remove</button>
         </div>
@@ -127,46 +204,14 @@
       {% if not links %}
         <div class="link-row">
           <input type="text" name="link_label" placeholder="Label (Shop, Instagram...)">
-          <input type="text" name="link_url" placeholder="https://...">
+          <textarea name="link_url" rows="1" data-grow spellcheck="false"
+                    placeholder="https://..."></textarea>
           <button type="button" class="btn btn-sm btn-danger remove-link"
                   aria-label="Remove this link">Remove</button>
         </div>
       {% endif %}
     </div>
     <button type="button" class="btn btn-sm" id="add-link">+ Add a link</button>
-  </div>
-
-  <div class="section">
-    <h2>Card photos</h2>
-    <label class="row" style="margin:-.3rem 0 .9rem;gap:.45rem;cursor:pointer">
-      <input type="hidden" name="autocrop" value="0">
-      <input type="checkbox" name="autocrop" id="autocrop" value="1" checked
-             style="width:auto;box-shadow:none">
-      <span class="hint" style="font-size:.84rem">
-        Find and straighten the card in the photo, and crop the background away.
-        If no card-shaped outline is found, the photo is kept whole.
-      </span>
-    </label>
-    <div class="form-grid">
-      <div class="field">
-        <label for="card-front-input">Front</label>
-        <input id="card-front-input" type="file" name="card_front" accept="image/*">
-        {% if editing and artist.card_front %}
-          <img src="/uploads/{{ thumb(artist.card_front) }}" alt="Current front of the card"
-               style="max-width:220px;border-radius:8px;margin-top:.4rem">
-          <label class="hint"><input type="checkbox" name="remove_card_front"> Remove this image</label>
-        {% endif %}
-      </div>
-      <div class="field">
-        <label for="card-back-input">Back</label>
-        <input id="card-back-input" type="file" name="card_back" accept="image/*">
-        {% if editing and artist.card_back %}
-          <img src="/uploads/{{ thumb(artist.card_back) }}" alt="Current back of the card"
-               style="max-width:220px;border-radius:8px;margin-top:.4rem">
-          <label class="hint"><input type="checkbox" name="remove_card_back"> Remove this image</label>
-        {% endif %}
-      </div>
-    </div>
   </div>
 
   <input type="hidden" name="ocr_text" value="{{ artist.ocr_text if editing else '' }}">

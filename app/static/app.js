@@ -15,7 +15,32 @@
   });
 })();
 
-// Repeatable link rows on the artist form.
+// Text that wraps instead of scrolling sideways: any [data-grow] textarea
+// grows to fit what's in it, so a long URL or a paragraph of notes is all
+// visible at once.
+(function () {
+  function grow(el) {
+    el.style.height = "auto";
+    el.style.height = Math.max(el.scrollHeight, 38) + "px";
+  }
+  function attach(el) {
+    if (el.ccGrow) return;
+    el.ccGrow = true;
+    el.addEventListener("input", function () { grow(el); });
+    grow(el);
+  }
+  window.ccGrowAll = function (root) {
+    (root || document).querySelectorAll("textarea[data-grow]").forEach(attach);
+  };
+  window.ccGrowAll(document);
+  // A collapsed <details> measures as zero height, so re-measure on opening.
+  document.querySelectorAll("details").forEach(function (d) {
+    d.addEventListener("toggle", function () { window.ccGrowAll(d); });
+  });
+})();
+
+// Repeatable link rows on the artist form. The URL is a textarea so a long
+// shop link wraps onto a second line rather than scrolling out of sight.
 (function () {
   var list = document.getElementById("link-list");
   var add = document.getElementById("add-link");
@@ -26,7 +51,8 @@
     row.className = "link-row";
     row.innerHTML =
       '<input type="text" name="link_label" placeholder="Label (Shop, Instagram...)">' +
-      '<input type="text" name="link_url" placeholder="https://...">' +
+      '<textarea name="link_url" rows="1" data-grow spellcheck="false" ' +
+      'placeholder="https://..."></textarea>' +
       '<button type="button" class="btn btn-sm btn-danger remove-link" ' +
       'aria-label="Remove this link">Remove</button>';
     if (label) row.children[0].value = label;
@@ -36,6 +62,7 @@
   add.addEventListener("click", function () {
     var row = blankRow();
     list.appendChild(row);
+    window.ccGrowAll(row);
     row.children[1].focus();
   });
   list.addEventListener("click", function (e) {
@@ -43,101 +70,255 @@
       e.target.closest(".link-row").remove();
     }
   });
-  window.ccAddLink = function (label, url) { list.appendChild(blankRow(label, url)); };
+  window.ccAddLink = function (label, url) {
+    var row = blankRow(label, url);
+    list.appendChild(row);
+    window.ccGrowAll(row);
+  };
 })();
 
-// Two-sided scan: send whichever sides have been dropped to /ocr, which
-// auto-crops each one, reads both, and returns a single merged suggestion.
+// Tags as chips. Without JavaScript the field is an ordinary comma-separated
+// text input; with it, each tag becomes a removable chip and the tags already
+// in the library are offered as one-click chips to reuse.
 (function () {
-  var zones = { front: document.getElementById("drop-front"),
-                back:  document.getElementById("drop-back") };
-  if (!zones.front && !zones.back) return;
+  var entry = document.getElementById("f-tags-entry");
+  var chips = document.getElementById("tag-chips");
+  if (!entry || !chips) return;
+
+  var hidden = document.createElement("input");
+  hidden.type = "hidden";
+  hidden.name = "tags";
+  hidden.id = "f-tags";
+  entry.removeAttribute("name");       // the hidden field carries the value now
+  entry.parentNode.insertBefore(hidden, entry);
+
+  var pool = Array.prototype.map.call(
+    document.querySelectorAll("#tag-pool option"),
+    function (o) { return o.value; }).filter(Boolean);
+
+  var suggest = document.createElement("div");
+  suggest.className = "chips";
+  suggest.setAttribute("aria-label", "Tags you have used before");
+  entry.parentNode.insertBefore(suggest, entry.nextSibling);
+
+  var chosen = [];
+
+  function chip(name, remove) {
+    var el = document.createElement("span");
+    el.className = "chip-tag";
+    el.appendChild(document.createTextNode(name));
+    var x = document.createElement("button");
+    x.type = "button";
+    x.setAttribute("aria-label", (remove ? "Remove tag " : "Add tag ") + name);
+    x.textContent = remove ? "×" : "+";
+    x.addEventListener("click", function () {
+      if (remove) { drop(name); } else { take(name); }
+      entry.focus();
+    });
+    el.appendChild(x);
+    return el;
+  }
+
+  function render() {
+    hidden.value = chosen.join(", ");
+    chips.innerHTML = "";
+    chips.hidden = chosen.length === 0;
+    chosen.forEach(function (t) { chips.appendChild(chip(t, true)); });
+
+    suggest.innerHTML = "";
+    var left = pool.filter(function (t) { return chosen.indexOf(t) === -1; })
+                   .slice(0, 10);
+    left.forEach(function (t) { suggest.appendChild(chip(t, false)); });
+    suggest.hidden = left.length === 0;
+  }
+
+  function take(raw) {
+    (raw || "").split(",").forEach(function (part) {
+      var t = part.trim().replace(/\s+/g, " ");
+      if (t && chosen.indexOf(t) === -1) chosen.push(t);
+    });
+    render();
+  }
+  function drop(name) {
+    chosen = chosen.filter(function (t) { return t !== name; });
+    render();
+  }
+
+  take(entry.value);
+  entry.value = "";
+
+  entry.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      take(entry.value);
+      entry.value = "";
+    } else if (e.key === "Backspace" && !entry.value && chosen.length) {
+      e.preventDefault();
+      drop(chosen[chosen.length - 1]);
+    }
+  });
+  // Picking from the browser's suggestion list fires input, not keydown.
+  entry.addEventListener("input", function () {
+    if (entry.value.indexOf(",") !== -1) {
+      take(entry.value);
+      entry.value = "";
+    }
+  });
+  entry.addEventListener("blur", function () {
+    if (entry.value.trim()) { take(entry.value); entry.value = ""; }
+  });
+  entry.placeholder = "Type a tag and press Enter";
+  var hint = document.getElementById("tag-hint");
+  if (hint) {
+    hint.textContent = "Enter or a comma turns what you typed into a chip. "
+      + "Click a chip below to reuse a tag you already have.";
+  }
+  window.ccSetTags = function (list) { take((list || []).join(",")); };
+  render();
+})();
+
+// Two-sided scan with a crop you can take over by hand.
+//
+// The server keeps each uploaded photo whole while the form is open, so the
+// corners can be moved, the crop reset, the photo rotated, or the whole shot
+// thrown away and replaced -- all without leaving the page, and every re-cut
+// comes off the original rather than a crop of a crop.
+(function () {
+  var section = document.getElementById("scan-section");
+  if (!section) return;
 
   var status = document.getElementById("ocr-status");
-  var files = { front: null, back: null };
+  var bust = 0;
+  var sides = {};
+
+  Array.prototype.forEach.call(section.querySelectorAll(".scan-side"), function (root) {
+    sides[root.getAttribute("data-side")] = {
+      root: root,
+      file: null,
+      token: "",
+      auto: null,        // corners the detector found, for "Auto crop"
+      quad: null,        // corners in use ("null" = the whole photo)
+      rotate: 0,
+      edit: null,        // corners being dragged in the editor
+      handles: [],
+      el: function (role) { return root.querySelector('[data-role="' + role + '"]'); }
+    };
+  });
+
+  function qs(url) { return url + (url.indexOf("?") === -1 ? "?" : "&") + "v=" + (++bust); }
 
   function setField(name, value, onlyIfEmpty) {
     var el = document.querySelector('[name="' + name + '"]');
     if (!el || !value) return false;
     if (onlyIfEmpty && el.value.trim()) return false;
     el.value = value;
+    if (el.tagName === "TEXTAREA" && window.ccGrowAll) window.ccGrowAll(el.parentNode);
     return true;
   }
 
-  // Mirror the dropped file into the real upload input so it gets saved.
-  function mirror(side, file) {
-    var input = document.getElementById("card-" + side + "-input");
-    if (!input) return;
-    try {
-      var dt = new DataTransfer();
-      dt.items.add(file);
-      input.files = dt.files;
-    } catch (e) { /* older browser: they can pick the file again below */ }
-  }
-
-  function showPreview(side, info, file) {
-    var box = document.getElementById("prev-" + side);
-    if (!box) return;
-    var src = (info && info.preview) || URL.createObjectURL(file);
+  // ---- preview -------------------------------------------------------
+  function showPreview(s, label, src, alt) {
+    var box = s.el("preview");
     box.innerHTML = "";
     var img = document.createElement("img");
     img.src = src;
+    img.alt = alt;
     var tag = document.createElement("span");
-    if (!info) {
-      // Local preview, shown while the server is still looking for the card.
-      img.alt = side + " of the card, being read";
-      tag.className = "tag plain";
-      tag.textContent = "scanning\u2026";
-    } else {
-      img.alt = (info.cropped ? "Auto-cropped " : "") + side + " of the card";
-      tag.className = "tag" + (info.cropped ? "" : " plain");
-      tag.textContent = info.cropped ? "auto-cropped" : "whole photo";
-    }
+    tag.className = "tag" + (label === "cropped to the card" ? "" : " plain");
+    tag.textContent = label;
     box.appendChild(img);
     box.appendChild(tag);
+    s.el("stage").hidden = false;
+    s.el("input-wrap").hidden = true;
+    if (s.el("saved")) s.el("saved").hidden = true;
+  }
+
+  function paint(s, info) {
+    s.token = info.token;
+    // The server is holding this photo now, so don't post the file a second
+    // time when the form is submitted.
+    var pick = s.el("pick");
+    if (pick) { try { pick.value = ""; } catch (e) {} }
+    s.quad = info.quad;
+    s.rotate = info.rotate || 0;
+    s.w = info.width;
+    s.h = info.height;
+    s.originalUrl = info.original_url;
+    s.el("token").value = info.token;
+    var label = info.cropped ? "cropped to the card" : "whole photo";
+    if (s.rotate) label += " · turned " + s.rotate + "°";
+    showPreview(s, label, qs(info.crop_url),
+                (info.cropped ? "Cropped " : "Whole photo of the ")
+                + s.root.getAttribute("data-side") + " of the card");
+  }
+
+  // ---- talking to the server ----------------------------------------
+  function recrop(s, body) {
+    body.token = s.token;
+    return fetch("/recrop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error) { status.textContent = d.error; return null; }
+      paint(s, d);
+      return d;
+    }).catch(function () {
+      status.textContent = "Couldn't reach the server to re-cut that photo.";
+      return null;
+    });
   }
 
   function scan() {
-    if (!files.front && !files.back) return;
+    var any = false;
     var body = new FormData();
-    if (files.front) body.append("front", files.front);
-    if (files.back) body.append("back", files.back);
+    ["front", "back"].forEach(function (k) {
+      var s = sides[k];
+      if (!s || !s.file) return;
+      any = true;
+      body.append(k, s.file);
+      if (s.token) body.append(k + "_token", s.token);
+    });
+    if (!any) return;
     var toggle = document.getElementById("autocrop");
     body.append("autocrop", toggle && !toggle.checked ? "0" : "1");
 
-    status.innerHTML = '<span class="spinner"></span>Reading the card\u2026';
-    fetch("/ocr", { method: "POST", body: body })
+    status.innerHTML = '<span class="spinner"></span>Reading the card…';
+    fetch("/scan", { method: "POST", body: body })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d.error && !d.sides) { status.textContent = "Couldn't read it: " + d.error; return; }
-
-        var sides = d.sides || {};
+        var got = d.sides || {};
         var problems = [];
-        ["front", "back"].forEach(function (side) {
-          if (!files[side]) return;
-          var info = sides[side];
-          if (info && info.error) { problems.push(side + ": " + info.error); return; }
-          showPreview(side, info, files[side]);
+        ["front", "back"].forEach(function (k) {
+          var s = sides[k];
+          if (!s || !s.file) return;
+          var info = got[k];
+          if (!info) return;
+          if (info.error) { problems.push(k + ": " + info.error); return; }
+          paint(s, info);
+          s.auto = info.quad;
         });
 
         var filled = [];
         if (setField("name", d.name, true)) filled.push("name");
         if (setField("handle", d.handle, true)) filled.push("handle");
         if (setField("shop_name", d.shop_name, true)) filled.push("shop");
-        if (d.tags && d.tags.length && setField("tags", d.tags.join(", "), true)) {
-          filled.push("tags");
+        if (d.tags && d.tags.length) {
+          if (window.ccSetTags) { window.ccSetTags(d.tags); filled.push("tags"); }
+          else if (setField("tags", d.tags.join(", "), true)) { filled.push("tags"); }
         }
         setField("ocr_text", d.raw_text || "", false);
 
         if (d.links && d.links.length && window.ccAddLink) {
-          var existing = Array.prototype.map.call(
+          var seen = Array.prototype.map.call(
             document.querySelectorAll('[name="link_url"]'),
             function (i) { return i.value.trim().toLowerCase(); });
           var added = 0;
           d.links.forEach(function (l) {
-            if (existing.indexOf(l.url.toLowerCase()) === -1) {
+            if (seen.indexOf(l.url.toLowerCase()) === -1) {
               window.ccAddLink(l.label, l.url);
-              existing.push(l.url.toLowerCase());
+              seen.push(l.url.toLowerCase());
               added++;
             }
           });
@@ -152,6 +333,7 @@
           var notes = document.querySelector('[name="notes"]');
           if (notes && notes.value.indexOf(d.email) === -1) {
             notes.value = (notes.value ? notes.value + "\n" : "") + d.email;
+            if (window.ccGrowAll) window.ccGrowAll(notes.parentNode);
             filled.push("email");
           }
         }
@@ -163,49 +345,213 @@
 
         var msg = filled.length
           ? "Filled in " + filled.join(", ") + ". Check it over before saving."
-          : "Couldn't make out any fields \u2014 the raw text is below, and you "
+          : "Couldn't make out any fields — the raw text is below, and you "
             + "can type the details in.";
-        if (!files.back && files.front) {
-          msg += " Add the back too \u2014 that's usually where the links are.";
+        if (!sides.back.file && sides.front.file) {
+          msg += " Add the back too — that's usually where the links are.";
         }
         if (problems.length) msg += " (" + problems.join("; ") + ")";
         status.textContent = msg;
       })
-      .catch(function () { status.textContent = "OCR request failed."; });
+      .catch(function () { status.textContent = "Scan request failed."; });
   }
 
-  function accept(side, file) {
+  // ---- the crop editor ----------------------------------------------
+  function defaultQuad() {
+    return [[0.08, 0.08], [0.92, 0.08], [0.92, 0.92], [0.08, 0.92]];
+  }
+  var CORNERS = ["top left", "top right", "bottom right", "bottom left"];
+
+  function placeHandles(s) {
+    s.handles.forEach(function (h, i) {
+      h.style.left = (s.edit[i][0] * 100) + "%";
+      h.style.top = (s.edit[i][1] * 100) + "%";
+    });
+    var poly = s.el("poly");
+    if (poly) {
+      poly.setAttribute("points", s.edit.map(function (p) {
+        return (p[0] * 100).toFixed(2) + "," + (p[1] * 100).toFixed(2);
+      }).join(" "));
+    }
+  }
+
+  function buildHandles(s) {
+    if (s.handles.length) return;
+    var canvas = s.el("canvas");
+    for (var i = 0; i < 4; i++) {
+      (function (idx) {
+        var h = document.createElement("button");
+        h.type = "button";
+        h.className = "crop-handle";
+        h.setAttribute("aria-label", CORNERS[idx] + " corner");
+        canvas.appendChild(h);
+        s.handles.push(h);
+
+        function move(e) {
+          var box = canvas.getBoundingClientRect();
+          s.edit[idx] = [
+            Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)),
+            Math.min(1, Math.max(0, (e.clientY - box.top) / box.height))
+          ];
+          placeHandles(s);
+        }
+        h.addEventListener("pointerdown", function (e) {
+          e.preventDefault();
+          h.setPointerCapture(e.pointerId);
+          h.addEventListener("pointermove", move);
+        });
+        h.addEventListener("pointerup", function (e) {
+          h.removeEventListener("pointermove", move);
+          try { h.releasePointerCapture(e.pointerId); } catch (err) {}
+        });
+        h.addEventListener("keydown", function (e) {
+          var step = e.shiftKey ? 0.04 : 0.008;
+          var dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          var dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          if (!dx && !dy) return;
+          e.preventDefault();
+          s.edit[idx] = [
+            Math.min(1, Math.max(0, s.edit[idx][0] + dx)),
+            Math.min(1, Math.max(0, s.edit[idx][1] + dy))
+          ];
+          placeHandles(s);
+        });
+      })(i);
+    }
+  }
+
+  function openEditor(s) {
+    if (!s.token) return;
+    s.edit = (s.quad || s.auto || defaultQuad()).map(function (p) { return [p[0], p[1]]; });
+    s.el("full").src = qs(s.originalUrl);
+    s.el("editor").hidden = false;
+    s.el("stage").hidden = true;
+    buildHandles(s);
+    placeHandles(s);
+    s.handles[0].focus();
+  }
+
+  function closeEditor(s) {
+    s.el("editor").hidden = true;
+    // Only bring the preview back if there is still a photo to preview.
+    s.el("stage").hidden = !s.token;
+  }
+
+  // ---- taking a photo in, and throwing one away ----------------------
+  function accept(s, file) {
     if (!file) return;
     if (!/^image\//.test(file.type)) {
       status.textContent = "That file isn't an image.";
       return;
     }
-    files[side] = file;
-    mirror(side, file);
-    showPreview(side, null, file);
+    s.file = file;
+    showPreview(s, "scanning…", URL.createObjectURL(file),
+                "The " + s.root.getAttribute("data-side")
+                + " of the card, being read");
     scan();
   }
 
-  ["front", "back"].forEach(function (side) {
-    var zone = zones[side];
-    if (!zone) return;
-    var input = document.getElementById("pick-" + side);
-    if (input) {
-      input.addEventListener("change", function () { accept(side, input.files[0]); });
+  function unstage(s) {
+    var token = s.token;
+    s.token = ""; s.file = null; s.quad = null; s.auto = null; s.rotate = 0;
+    s.el("token").value = "";
+    s.el("preview").innerHTML = "";
+    closeEditor(s);                   // token is already cleared, so it hides
+    s.el("stage").hidden = true;
+    var pick = s.el("pick");
+    if (pick) pick.value = "";
+    var saved = s.el("saved");
+    var flag = s.el("remove-flag");
+    if (saved && !(flag && flag.checked)) {
+      saved.hidden = false;
+      s.el("input-wrap").hidden = true;
+    } else {
+      s.el("input-wrap").hidden = false;
     }
-    ["dragenter", "dragover"].forEach(function (ev) {
-      zone.addEventListener(ev, function (e) {
-        e.preventDefault(); zone.classList.add("hot");
-      });
+    if (token) {
+      fetch("/unstage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: token })
+      }).catch(function () {});
+    }
+    status.textContent = "Removed that photo. Drop another whenever you like.";
+  }
+
+  function forgetSaved(s) {
+    s.el("remove-flag").checked = true;
+    var saved = s.el("saved");
+    if (saved) saved.hidden = true;
+    var wrap = s.el("input-wrap");
+    wrap.hidden = false;
+
+    var note = document.createElement("div");
+    note.className = "note warn";
+    note.style.marginBottom = ".5rem";
+    note.appendChild(document.createTextNode(
+      "This photo goes when you save. "));
+    var undo = document.createElement("button");
+    undo.type = "button";
+    undo.className = "btn btn-sm";
+    undo.textContent = "Keep it";
+    undo.addEventListener("click", function () {
+      s.el("remove-flag").checked = false;
+      note.remove();
+      if (saved) saved.hidden = false;
+      wrap.hidden = true;
     });
-    ["dragleave", "drop"].forEach(function (ev) {
-      zone.addEventListener(ev, function (e) {
-        e.preventDefault(); zone.classList.remove("hot");
+    note.appendChild(undo);
+    wrap.parentNode.insertBefore(note, wrap);
+  }
+
+  // ---- wiring --------------------------------------------------------
+  Object.keys(sides).forEach(function (key) {
+    var s = sides[key];
+    var pick = s.el("pick");
+    var drop = s.el("drop");
+    var label = s.el("remove-label");
+    if (label) label.hidden = true;   // the Remove button drives it instead
+
+    // With JavaScript the dashed zone is the control; the plain file input is
+    // only there for browsers that never ran this script.
+    if (pick) {
+      pick.classList.remove("plain-pick");
+      pick.hidden = true;
+      pick.addEventListener("change", function () { accept(s, pick.files[0]); });
+    }
+    if (drop) {
+      ["dragenter", "dragover"].forEach(function (ev) {
+        drop.addEventListener(ev, function (e) {
+          e.preventDefault(); drop.classList.add("hot");
+        });
       });
-    });
-    zone.addEventListener("drop", function (e) {
-      if (e.dataTransfer.files && e.dataTransfer.files.length) {
-        accept(side, e.dataTransfer.files[0]);
+      ["dragleave", "drop"].forEach(function (ev) {
+        drop.addEventListener(ev, function (e) {
+          e.preventDefault(); drop.classList.remove("hot");
+        });
+      });
+      drop.addEventListener("drop", function (e) {
+        if (e.dataTransfer.files && e.dataTransfer.files.length) {
+          accept(s, e.dataTransfer.files[0]);
+        }
+      });
+    }
+
+    s.root.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-act]");
+      if (!btn || !s.root.contains(btn)) return;
+      var act = btn.getAttribute("data-act");
+      if (act === "crop") { openEditor(s); }
+      else if (act === "cancel") { closeEditor(s); }
+      else if (act === "apply") { recrop(s, { quad: s.edit }); closeEditor(s); }
+      else if (act === "auto") { recrop(s, { quad: s.auto }); }
+      else if (act === "whole") { recrop(s, { quad: null }); }
+      else if (act === "rotate") { recrop(s, { rotate: (s.rotate + 90) % 360 }); }
+      else if (act === "remove") { unstage(s); }
+      else if (act === "forget") { forgetSaved(s); }
+      else if (act === "replace") {
+        s.el("input-wrap").hidden = false;
+        if (pick) pick.click();
       }
     });
   });

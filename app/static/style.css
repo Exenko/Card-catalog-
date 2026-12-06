@@ -555,6 +555,90 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   color: var(--text-muted); border-color: var(--border-muted);
 }
 
+/* Several blocks below set display:flex, which would otherwise beat the
+   browser's own rule for the hidden attribute. */
+[hidden] { display: none !important; }
+
+/* ---------- photo slots: a card on a shelf, then under the loupe ---------- */
+.slot-head { display: flex; align-items: baseline; gap: .45rem; flex-wrap: wrap; }
+.slot-head strong { color: var(--text); }
+.slot-head .small { font-size: .8rem; color: var(--text-muted); }
+
+.photo-have { border-radius: var(--radius-sm); overflow: hidden;
+  border: 1px solid var(--border-muted); box-shadow: var(--lift-1);
+  background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo)); }
+.photo-have img { display: block; width: 100%; height: auto; }
+
+.photo-actions { display: flex; flex-wrap: wrap; gap: .35rem; padding: .45rem; }
+.photo-have .photo-actions { border-top: 1px solid var(--border-muted); }
+.photo-actions .btn { font-size: .78rem; padding: .3rem .55rem; }
+
+/* The native picker stays for anyone without JavaScript; the script hides it
+   and lets the dashed drop zone stand in. */
+.plain-pick { margin-top: .4rem; }
+
+.crop-editor { display: flex; flex-direction: column; gap: .4rem;
+  border-radius: var(--radius-sm); padding: .5rem;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--bg-dark-lo), var(--bg-dark-hi));
+  box-shadow: var(--sink-deep); }
+.crop-canvas { position: relative; touch-action: none; user-select: none;
+  border-radius: var(--radius-sm); overflow: hidden;
+  border: 1px solid var(--border-muted); box-shadow: var(--sink); }
+.crop-canvas img { display: block; width: 100%; height: auto; }
+.crop-lines { position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; }
+.crop-lines polygon { fill: color-mix(in oklab, var(--primary) 16%, transparent);
+  stroke: var(--primary-hi); stroke-width: .5; vector-effect: non-scaling-stroke; }
+.crop-handle {
+  position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px;
+  border-radius: 50%; cursor: grab; padding: 0; border: 0; background: none;
+  display: grid; place-items: center; touch-action: none;
+}
+.crop-handle::after {
+  content: ""; width: 15px; height: 15px; border-radius: 50%;
+  border: 2px solid var(--on-accent); box-shadow: var(--lift-2);
+  background: linear-gradient(180deg, var(--primary-hi), var(--primary-lo));
+}
+.crop-handle:hover::after, .crop-handle:focus-visible::after {
+  background: linear-gradient(180deg, var(--secondary-hi), var(--secondary-lo));
+}
+.crop-handle:active { cursor: grabbing; }
+.crop-handle:focus-visible { outline: 3px solid var(--secondary);
+  outline-offset: 2px; border-radius: 50%; }
+
+/* ---------- tag chips ---------- */
+.chips { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .4rem; }
+.chips:empty { display: none; }
+.chip-tag { display: inline-flex; align-items: center; gap: .3rem;
+  font-size: .8rem; font-weight: 600; padding: .2rem .25rem .2rem .55rem;
+  border-radius: 999px; color: var(--text);
+  border: 1px solid var(--border-muted); box-shadow: var(--lift-1);
+  background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo)); }
+.chip-tag button { all: unset; cursor: pointer; width: 18px; height: 18px;
+  border-radius: 50%; display: grid; place-items: center; line-height: 1;
+  font-size: .78rem; color: var(--text-muted);
+  background: linear-gradient(180deg, var(--bg-hi), var(--bg-lo));
+  box-shadow: var(--sink); }
+.chip-tag button:hover { color: var(--on-accent);
+  background: linear-gradient(180deg, var(--danger-hi), var(--danger-lo)); }
+.chip-tag button:focus-visible { outline: 2px solid var(--secondary);
+  outline-offset: 2px; }
+
+details.also { margin-top: 1rem; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-muted); padding: .5rem .7rem;
+  background: linear-gradient(180deg, var(--bg-hi), var(--bg-lo));
+  box-shadow: var(--sink); }
+details.also > summary { cursor: pointer; font-size: .86rem;
+  color: var(--text-muted); font-weight: 600; }
+details.also[open] > summary { color: var(--text); margin-bottom: .2rem; }
+
+/* Long URLs and notes wrap instead of scrolling sideways. */
+textarea[data-grow] { resize: vertical; overflow: hidden;
+  min-height: 2.5rem; line-height: 1.45; word-break: break-word; }
+.link-row { align-items: start; }
+.link-row input[name="link_label"] { margin-top: 0; }
+
 /* ---------- misc ---------- */
 .empty { text-align: center; padding: 3rem 1rem; color: var(--text-muted); }
 .empty h2 { color: var(--text); }

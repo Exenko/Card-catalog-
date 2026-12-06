@@ -147,8 +147,14 @@ def find_card(bgr):
     return best / scale
 
 
-def warp(bgr, quad):
-    """Flatten the quadrilateral into an upright rectangle."""
+def warp(bgr, quad, auto_rotate=True):
+    """Flatten the quadrilateral into an upright rectangle.
+
+    auto_rotate turns a portrait result landscape, which is right when we
+    detected the card ourselves but wrong when a person chose the corners --
+    they may well have meant a portrait card. The staging path passes False
+    and tracks rotation as its own user-controllable value.
+    """
     tl, tr, br, bl = quad
     width = int(round(max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl))))
     height = int(round(max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr))))
@@ -157,10 +163,18 @@ def warp(bgr, quad):
                     [width - 1, height - 1], [0, height - 1]], dtype="float32")
     m = cv2.getPerspectiveTransform(quad.astype("float32"), dst)
     out = cv2.warpPerspective(bgr, m, (width, height), flags=cv2.INTER_CUBIC)
-    # A card photographed in portrait is still a landscape card.
-    if height > width and height / max(width, 1) > 1.15:
+    # A card photographed in portrait is usually a landscape card turned.
+    if auto_rotate and height > width and height / max(width, 1) > 1.15:
         out = cv2.rotate(out, cv2.ROTATE_90_CLOCKWISE)
     return out
+
+
+def quad_is_portrait(quad):
+    """True if these corners enclose a taller-than-wide rectangle."""
+    tl, tr, br, bl = quad
+    width = max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl))
+    height = max(np.linalg.norm(bl - tl), np.linalg.norm(br - tr))
+    return height > width * 1.15
 
 
 def autocrop(bgr):

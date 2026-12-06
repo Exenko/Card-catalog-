@@ -61,7 +61,13 @@ def save_card_image(raw_bytes, auto_crop=True):
     img, cropped = prepare(raw_bytes, auto_crop)
     if img is None:
         return "", False
+    return store_image(img), cropped
 
+
+def store_image(img):
+    """Write an already-prepared image as a full copy plus a thumbnail."""
+    if img is None:
+        return ""
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     stem = secrets.token_hex(8)
     name = f"{stem}.jpg"
@@ -74,7 +80,7 @@ def save_card_image(raw_bytes, auto_crop=True):
     thumb.thumbnail((THUMB_EDGE, THUMB_EDGE), Image.LANCZOS)
     thumb.save(os.path.join(UPLOAD_DIR, f"{stem}_thumb.jpg"), "JPEG",
                quality=82, optimize=True)
-    return name, cropped
+    return name
 
 
 def preview_data_url(img, edge=PREVIEW_EDGE):

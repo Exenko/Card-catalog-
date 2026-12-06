@@ -8,12 +8,13 @@ import secrets
 import time
 
 from fastapi import FastAPI, Request, UploadFile, File, HTTPException
+from PIL import Image
 from fastapi.responses import (HTMLResponse, RedirectResponse, JSONResponse,
-                               PlainTextResponse, FileResponse)
+                               PlainTextResponse, FileResponse, Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import db, exporter, importer, images, ocr
+from . import db, exporter, importer, images, ocr, staging
 from .db import (INTEREST_LABELS, PRIORITY_LABELS, STATUS_LABELS, STATUSES,
                  UPLOAD_DIR)
 
@@ -28,6 +29,7 @@ templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
 def _startup():
     db.init_db()
     os.makedirs(IMPORT_STAGING, exist_ok=True)
+    staging.sweep()
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     _sweep_staging()
 
@@ -131,6 +133,31 @@ def _wants_autocrop(form):
     return "1" in values
 
 
+async def _incoming_photo(form, side, auto_crop):
+    """The new image for one side, if the form carries one.
+
+    A staged token wins: it is the photo the user has already seen and
+    possibly re-cropped by hand, so it is used exactly as rendered rather than
+    auto-cropped a second time. A plain file upload (no JavaScript) still
+    works and is auto-cropped on the way in.
+    """
+    token = (form.get(f"{side}_token") or "").strip()
+    if token and staging.valid_token(token):
+        rendered, _cropped = staging.render(token)
+        if rendered is not None:
+            name = images.store_image(rendered)
+            staging.discard(token)
+            return name
+        staging.discard(token)
+    upload = form.get(f"card_{side}")
+    if hasattr(upload, "read"):
+        raw = await upload.read()
+        if raw:
+            name, _cropped = images.save_card_image(raw, auto_crop)
+            return name
+    return ""
+
+
 def _price_or_none(value):
     value = (value or "").strip().replace("$", "").replace(",", "")
     if not value:
@@ -202,13 +229,8 @@ async def artist_create(request: Request):
         return RedirectResponse("/artists/new?error=name", status_code=303)
 
     auto_crop = _wants_autocrop(form)
-    front = form.get("card_front")
-    back = form.get("card_back")
-    front_name = back_name = ""
-    if hasattr(front, "read"):
-        front_name, _ = images.save_card_image(await front.read(), auto_crop)
-    if hasattr(back, "read"):
-        back_name, _ = images.save_card_image(await back.read(), auto_crop)
+    front_name = await _incoming_photo(form, "front", auto_crop)
+    back_name = await _incoming_photo(form, "back", auto_crop)
 
     with db.db() as conn:
         cur = conn.execute(
@@ -240,23 +262,17 @@ async def artist_update(request: Request, artist_id: int):
             raise HTTPException(404, "No such artist")
 
         auto_crop = _wants_autocrop(form)
-        front_name, back_name = a["card_front"], a["card_back"]
-        for field, current in (("card_front", front_name), ("card_back", back_name)):
-            upload = form.get(field)
-            if hasattr(upload, "read"):
-                saved, _ = images.save_card_image(await upload.read(), auto_crop)
-                if saved:
-                    images.delete_card_image(current)
-                    if field == "card_front":
-                        front_name = saved
-                    else:
-                        back_name = saved
-            if form.get(f"remove_{field}"):
+        names = {"front": a["card_front"], "back": a["card_back"]}
+        for side in ("front", "back"):
+            current = names[side]
+            saved = await _incoming_photo(form, side, auto_crop)
+            if saved:
                 images.delete_card_image(current)
-                if field == "card_front":
-                    front_name = ""
-                else:
-                    back_name = ""
+                names[side] = saved
+            elif form.get(f"remove_card_{side}"):
+                images.delete_card_image(current)
+                names[side] = ""
+        front_name, back_name = names["front"], names["back"]
 
         conn.execute(
             "UPDATE artists SET name=?, shop_name=?, handle=?, met_at=?, met_on=?, "
@@ -415,13 +431,32 @@ def tag_delete(tag_id: int):
 
 # ---------------------------------------------------------------- OCR
 
-@app.post("/ocr")
-async def ocr_endpoint(request: Request):
-    """Read one or both sides of a card and return a single merged suggestion.
+def _side_payload(token):
+    """Current state of a staged photo, for the browser's crop editor."""
+    meta = staging._read_meta(token) or {"quad": None, "rotate": 0}
+    original = staging.load_original(token)
+    rendered, cropped = staging.render(token)
+    return {
+        "token": token,
+        "quad": meta["quad"],
+        "rotate": meta["rotate"],
+        "cropped": cropped,
+        "width": original.width if original else 0,
+        "height": original.height if original else 0,
+        "original_url": f"/staging/{token}/original.jpg",
+        "crop_url": f"/staging/{token}/crop.jpg",
+        "crop_w": rendered.width if rendered else 0,
+        "crop_h": rendered.height if rendered else 0,
+    }
 
-    Each side is auto-cropped first (which markedly improves the reading), and
-    the response carries a preview of each crop so the browser can show what
-    will actually be saved.
+
+@app.post("/scan")
+async def scan_endpoint(request: Request):
+    """Stage one or both sides of a card, auto-crop, read them, merge.
+
+    The originals are kept server-side so the corners can be adjusted
+    afterwards without re-uploading, and the response describes where the card
+    was found so the browser can draw draggable corners over the photo.
     """
     form = await request.form()
     auto_crop = _wants_autocrop(form)
@@ -431,12 +466,12 @@ async def ocr_endpoint(request: Request):
         up = form.get(side)
         if hasattr(up, "read"):
             uploads[side] = up
-    # Older single-field callers posted the image as `card`.
     if not uploads and hasattr(form.get("card"), "read"):
         uploads["front"] = form.get("card")
     if not uploads:
         return JSONResponse({"error": "no image supplied"}, status_code=400)
 
+    staging.sweep()
     readings, sides = {}, {}
     for side, up in uploads.items():
         raw = await up.read()
@@ -445,15 +480,18 @@ async def ocr_endpoint(request: Request):
         if len(raw) > 25 * 1024 * 1024:
             sides[side] = {"error": "image too large (25MB max)"}
             continue
-        img, cropped = images.prepare(raw, auto_crop)
-        if img is None:
+        staged = staging.stage(raw, auto_crop)
+        if staged is None:
             sides[side] = {"error": "could not read that image"}
             continue
-        readings[side] = ocr.read_card(images.encode_jpeg(img))
-        sides[side] = {
-            "cropped": cropped,
-            "preview": images.preview_data_url(img),
-        }
+        # Drop any photo this side had staged earlier in the same sitting.
+        previous = form.get(f"{side}_token")
+        if previous and previous != staged["token"]:
+            staging.discard(previous)
+
+        rendered, _cropped = staging.render(staged["token"])
+        readings[side] = ocr.read_card(images.encode_jpeg(rendered))
+        sides[side] = _side_payload(staged["token"])
 
     merged = ocr.merge_sides(readings.get("front"), readings.get("back"))
     if merged is None:
@@ -462,6 +500,54 @@ async def ocr_endpoint(request: Request):
     merged["sides"] = sides
     merged["ocr_available"] = ocr.OCR_AVAILABLE
     return JSONResponse(merged)
+
+
+# Older single-field callers posted to /ocr; keep that working.
+@app.post("/ocr")
+async def ocr_endpoint(request: Request):
+    return await scan_endpoint(request)
+
+
+@app.post("/recrop")
+async def recrop_endpoint(request: Request):
+    """Re-cut a staged photo at corners the user dragged, or rotate it."""
+    body = await request.json()
+    token = (body or {}).get("token") or ""
+    if not staging.valid_token(token) or staging.load_original(token) is None:
+        return JSONResponse({"error": "that photo is no longer staged"},
+                            status_code=404)
+    # An explicit null means "use the whole photo"; leaving the key out
+    # altogether means "leave the corners alone" -- which is what the rotate
+    # button sends.
+    quad = body["quad"] if "quad" in body else staging.get_quad(token)
+    rotate = body.get("rotate")
+    if not staging.set_crop(token, quad, rotate):
+        return JSONResponse({"error": "those corners don't make sense"},
+                            status_code=400)
+    return JSONResponse(_side_payload(token))
+
+
+@app.post("/unstage")
+async def unstage_endpoint(request: Request):
+    """Forget a staged photo -- the user removed it before saving."""
+    body = await request.json()
+    staging.discard((body or {}).get("token") or "")
+    return JSONResponse({"ok": True})
+
+
+@app.get("/staging/{token}/{what}.jpg")
+def staging_image(token: str, what: str):
+    if what not in ("original", "crop") or not staging.valid_token(token):
+        raise HTTPException(404, "Not found")
+    img = (staging.load_original(token) if what == "original"
+           else staging.render(token)[0])
+    if img is None:
+        raise HTTPException(404, "Not found")
+    preview = img.copy()
+    preview.thumbnail((1100, 1100), Image.LANCZOS)
+    return Response(content=images.encode_jpeg(preview, 82),
+                    media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- import
