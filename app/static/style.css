@@ -550,6 +550,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   background: linear-gradient(180deg, var(--primary-hi), var(--primary-lo));
   color: var(--on-accent);
 }
+.scan-preview .tag.warn {
+  background: linear-gradient(180deg, var(--warning-hi), var(--warning-lo));
+  border-color: var(--warning-lo); color: var(--on-accent);
+}
+.shaky-note { display: block; margin: 0 .45rem .5rem;
+  padding-left: .55rem; border-left: 3px solid var(--warning); }
 .scan-preview .tag.plain {
   background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo));
   color: var(--text-muted); border-color: var(--border-muted);

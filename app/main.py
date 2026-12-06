@@ -431,9 +431,14 @@ def tag_delete(tag_id: int):
 
 # ---------------------------------------------------------------- OCR
 
+# Below this, a crop is still worth offering but not worth trusting silently.
+SHAKY_CROP = 0.62
+
+
 def _side_payload(token):
     """Current state of a staged photo, for the browser's crop editor."""
-    meta = staging._read_meta(token) or {"quad": None, "rotate": 0}
+    meta = (staging._read_meta(token)
+            or {"quad": None, "rotate": 0, "confidence": 0.0})
     original = staging.load_original(token)
     rendered, cropped = staging.render(token)
     return {
@@ -441,6 +446,11 @@ def _side_payload(token):
         "quad": meta["quad"],
         "rotate": meta["rotate"],
         "cropped": cropped,
+        # Detection confidence, so the browser can say when the crop is worth
+        # a second look rather than presenting every guess as a fact.
+        "confidence": round(meta["confidence"], 3),
+        "unsure": bool(cropped and meta["quad"] is not None
+                       and meta["confidence"] < SHAKY_CROP),
         "width": original.width if original else 0,
         "height": original.height if original else 0,
         "original_url": f"/staging/{token}/original.jpg",
@@ -521,7 +531,10 @@ async def recrop_endpoint(request: Request):
     # button sends.
     quad = body["quad"] if "quad" in body else staging.get_quad(token)
     rotate = body.get("rotate")
-    if not staging.set_crop(token, quad, rotate):
+    # Corners a person dragged are not a guess, however shaky the detector's
+    # own attempt was, so they clear the "worth a check" warning.
+    confidence = 1.0 if body.get("source") == "manual" else None
+    if not staging.set_crop(token, quad, rotate, confidence):
         return JSONResponse({"error": "those corners don't make sense"},
                             status_code=400)
     return JSONResponse(_side_payload(token))

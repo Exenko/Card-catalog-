@@ -217,14 +217,17 @@
   }
 
   // ---- preview -------------------------------------------------------
-  function showPreview(s, label, src, alt) {
+  // kind: "good" a confident crop, "shaky" a crop worth checking,
+  // "plain" the whole photo, "wait" still scanning.
+  function showPreview(s, kind, label, src, alt) {
     var box = s.el("preview");
     box.innerHTML = "";
     var img = document.createElement("img");
     img.src = src;
     img.alt = alt;
     var tag = document.createElement("span");
-    tag.className = "tag" + (label === "cropped to the card" ? "" : " plain");
+    tag.className = "tag" + (kind === "good" ? ""
+                           : kind === "shaky" ? " warn" : " plain");
     tag.textContent = label;
     box.appendChild(img);
     box.appendChild(tag);
@@ -245,11 +248,32 @@
     s.h = info.height;
     s.originalUrl = info.original_url;
     s.el("token").value = info.token;
-    var label = info.cropped ? "cropped to the card" : "whole photo";
+    var kind = !info.cropped ? "plain" : info.unsure ? "shaky" : "good";
+    var label = kind === "good" ? "cropped to the card"
+              : kind === "shaky" ? "cropped — worth a check"
+              : info.quad === null && info.confidence === 0
+                ? "no card found, kept whole" : "whole photo";
     if (s.rotate) label += " · turned " + s.rotate + "°";
-    showPreview(s, label, qs(info.crop_url),
+    showPreview(s, kind, label, qs(info.crop_url),
                 (info.cropped ? "Cropped " : "Whole photo of the ")
                 + s.root.getAttribute("data-side") + " of the card");
+
+    // Say so in words as well as colour -- the two badge colours are not
+    // separable for everyone.
+    var nudge = s.el("nudge");
+    if (nudge) {
+      if (kind === "shaky") {
+        nudge.textContent = "The corners here were a guess. Open Edit crop if "
+          + "it grabbed the wrong thing.";
+        nudge.hidden = false;
+      } else if (kind === "plain" && info.quad === null && info.confidence === 0) {
+        nudge.textContent = "No card-shaped outline stood out, so the whole "
+          + "photo was kept. Edit crop lets you place the corners yourself.";
+        nudge.hidden = false;
+      } else {
+        nudge.hidden = true;
+      }
+    }
   }
 
   // ---- talking to the server ----------------------------------------
@@ -445,7 +469,7 @@
       return;
     }
     s.file = file;
-    showPreview(s, "scanning…", URL.createObjectURL(file),
+    showPreview(s, "wait", "scanning…", URL.createObjectURL(file),
                 "The " + s.root.getAttribute("data-side")
                 + " of the card, being read");
     scan();
@@ -543,7 +567,10 @@
       var act = btn.getAttribute("data-act");
       if (act === "crop") { openEditor(s); }
       else if (act === "cancel") { closeEditor(s); }
-      else if (act === "apply") { recrop(s, { quad: s.edit }); closeEditor(s); }
+      else if (act === "apply") {
+        recrop(s, { quad: s.edit, source: "manual" });
+        closeEditor(s);
+      }
       else if (act === "auto") { recrop(s, { quad: s.auto }); }
       else if (act === "whole") { recrop(s, { quad: null }); }
       else if (act === "rotate") { recrop(s, { rotate: (s.rotate + 90) % 360 }); }

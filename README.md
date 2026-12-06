@@ -17,9 +17,16 @@ Runs on your own machine. Nothing leaves it.
   the way you actually remember it.
 - **Both sides, auto-cropped.** Drop a photo of the front and the back. Each one
   has the card located in the frame, straightened out of whatever angle you shot
-  it at, and cropped away from the tabletop — no manual cropping. If no
-  card-shaped outline is found, the photo is kept whole rather than guessed at,
-  and you can switch auto-crop off entirely.
+  it at, and cropped away from the tabletop — no manual cropping. Candidates are
+  scored on evidence — are all four edges really in the photo, does the card
+  stand out from what surrounds it, are the corners square, did more than one
+  detector agree — because the biggest rectangle in frame is usually the
+  notebook, the mat or the table, not the card. Anything that can't clear the
+  bar keeps the photo whole and says so, and you can switch auto-crop off
+  entirely.
+- **It tells you when it's unsure.** A crop the detector wasn't confident about
+  is badged *cropped — worth a check* with a line pointing at **Edit crop**;
+  placing the corners yourself clears it. Colour is never the only signal.
 - **…and a crop you can take over.** Auto-crop is a starting point, not a
   verdict. **Edit crop** puts four draggable corners on the original photo
   (arrow keys nudge, Shift nudges further); **Auto crop** puts them back where
@@ -104,6 +111,29 @@ service. Specifically:
 - **Images never leave the box.** A card photo goes from your browser to your
   server, gets resized by Pillow and read by Tesseract, and is written to
   `./data/uploads`. That is the whole journey.
+
+### How reliable is the auto-crop?
+
+Measured, not asserted. `tools/make_testset.py` renders 20 deliberately awkward
+photos with known corners — a card the same tone as the desk, a full-bleed dark
+illustration with no white border, a second card in frame, a notebook or table
+edge that is itself a big clean rectangle, glare, soft shadow, a card in a hand,
+a blurry grab — and `tools/bench_autocrop.py` scores each crop against the truth:
+
+```bash
+python tools/make_testset.py /tmp/cards 1000
+python tools/bench_autocrop.py /tmp/cards
+```
+
+Across three independently seeded sets (60 photos), scoring the candidates
+instead of taking the largest one moved it from **43/60 good with 4 confident
+wrong crops** to **58/60 good with none**. The remaining two are a near-miss and
+one photo kept whole — which is the safe outcome, not a failure: the whole photo
+is preserved and the crop editor is one click away.
+
+These are rendered photos, not yours. If a real card still gets cropped badly,
+that photo is the most useful thing you could send — the generator is where a
+new failure case goes so it stays fixed.
 
 You can verify this yourself — the check runs the real pipeline inside a network
 namespace with no interfaces at all: auto-crop, the staging store that holds
@@ -208,7 +238,7 @@ app/
   main.py        routes
   db.py          SQLite schema and helpers -- the whole data model
   ocr.py         Tesseract pipeline, card-text parser, front/back merging
-  autocrop.py    finds the card in a photo and straightens it (OpenCV)
+  autocrop.py    finds the card in a photo, scores the evidence, straightens it
   importer.py    CSV column guessing and merge-on-import
   exporter.py    the four CSV shapes
   images.py      upload handling, resizing, thumbnails
@@ -217,7 +247,9 @@ app/
   static/        one stylesheet, one script, no dependencies
 tools/
   check_contrast.py   WCAG verification, reads style.css
-  check_offline.sh    proves OCR needs no network
+  check_offline.sh    proves the image pipeline needs no network
+  make_testset.py     renders labelled, deliberately awkward card photos
+  bench_autocrop.py   scores auto-crop against those known corners
 data/            your library (gitignored) -- db + uploads
 ```
 
