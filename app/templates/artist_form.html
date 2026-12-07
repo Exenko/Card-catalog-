@@ -40,6 +40,47 @@
       </span>
     </label>
 
+    <div class="shoot-bar" id="shoot-bar" hidden>
+      <button type="button" class="btn btn-primary" id="shoot-open">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
+             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 8.5h3.2l1.4-2.2h8.8l1.4 2.2H21v10H3z"/>
+          <circle cx="12" cy="13" r="3.4"/>
+        </svg>
+        Shoot both sides
+      </button>
+      <span class="hint" id="shoot-note">
+        Opens the camera: snap the front, flip the card, snap the back. Both go
+        straight in &mdash; no files to find afterwards.
+      </span>
+    </div>
+
+    <div class="shooter" id="shooter" hidden role="dialog" aria-modal="true"
+         aria-labelledby="shoot-title">
+      <div class="shooter-inner">
+        <div class="shooter-head">
+          <strong id="shoot-title">Front of the card</strong>
+          <button type="button" class="btn btn-sm" data-shoot="close">Done</button>
+        </div>
+        <div class="shooter-stage">
+          <video id="shoot-video" playsinline muted autoplay></video>
+          <div class="shoot-guide" aria-hidden="true"></div>
+          <div class="shoot-flash" id="shoot-flash" aria-hidden="true"></div>
+        </div>
+        <p class="hint" id="shoot-hint">
+          Fill the frame with the card. It gets straightened and cropped after
+          the shot, so a bit of table around it is fine.
+        </p>
+        <div class="shooter-acts">
+          <button type="button" class="shutter" data-shoot="snap"
+                  aria-label="Take the photo"><span></span></button>
+          <button type="button" class="btn btn-sm" data-shoot="flip"
+                  id="shoot-flip" hidden>Switch camera</button>
+          <button type="button" class="btn btn-sm" data-shoot="skip">Skip this side</button>
+        </div>
+      </div>
+    </div>
+
     <div class="scan-grid">
       {% for key, label, blurb, saved in sides %}
       <div class="scan-side" data-side="{{ key }}">
@@ -61,6 +102,9 @@
         <div class="photo-have" data-role="saved">
           <img src="/uploads/{{ thumb(saved) }}" alt="Saved {{ label|lower }} of the card">
           <div class="photo-actions">
+            {% if editing and artist['%s_full' % key] %}
+              <button type="button" class="btn btn-sm" data-act="recrop-saved">Re-crop</button>
+            {% endif %}
             <button type="button" class="btn btn-sm" data-act="replace">Replace</button>
             <button type="button" class="btn btn-sm btn-danger" data-act="forget">Remove</button>
           </div>
@@ -111,6 +155,7 @@
     </div>
 
     <div class="ocr-status" id="ocr-status" role="status" aria-live="polite"></div>
+    <div id="pool-hit" class="note" hidden></div>
     <details class="raw" id="ocr-raw-box" hidden style="margin-top:.6rem">
       <summary>What the scanner actually read</summary>
       <pre id="ocr-raw"></pre>
@@ -119,6 +164,15 @@
 
   <div class="section">
     <h2>The artist</h2>
+    {% if editing and also %}
+      <p class="note" style="margin-top:0">
+        {{ also|map(attribute='name')|join(' and ') }} also
+        {{ 'has' if also|length == 1 else 'have' }} this card. The name, handle,
+        links, tags and photos are shared, so changes here show up for
+        {{ 'them' if also|length > 1 else also[0].name }} too. How much you want
+        from them, your notes, and where <em>you</em> met them stay yours.
+      </p>
+    {% endif %}
     <div class="form-grid">
       <div class="field">
         <label for="f-name">Name or booth name <span class="muted">(required)</span></label>
@@ -137,7 +191,7 @@
         <select id="f-interest" name="interest">
           {% for level, label in interest_labels.items() %}
             <option value="{{ level }}"
-              {{ 'selected' if (artist.interest if editing else 2) == level }}>{{ label }}</option>
+              {{ 'selected' if (mine.interest if editing and mine else 2) == level }}>{{ label }}</option>
           {% endfor %}
         </select>
         <span class="hint">Must buy = the booth you walk to first.</span>
@@ -145,17 +199,17 @@
       <div class="field">
         <label for="f-met">Convention you met them at</label>
         <input id="f-met" type="text" name="met_at"
-               value="{{ artist.met_at if editing else '' }}" placeholder="Anime Expo 2026">
+               value="{{ mine.met_at if editing and mine else '' }}" placeholder="Anime Expo 2026">
       </div>
       <div class="field">
         <label for="f-meton">Date</label>
         <input id="f-meton" type="text" name="met_on"
-               value="{{ artist.met_on if editing else '' }}" placeholder="2026-07-04">
+               value="{{ mine.met_on if editing and mine else '' }}" placeholder="2026-07-04">
       </div>
       <div class="field">
         <label for="f-booth">Booth / table</label>
         <input id="f-booth" type="text" name="booth"
-               value="{{ artist.booth if editing else '' }}" placeholder="AA-114">
+               value="{{ mine.booth if editing and mine else '' }}" placeholder="AA-114">
       </div>
     </div>
 
@@ -185,7 +239,7 @@
     <div class="field" style="margin-top:1rem">
       <label for="f-notes">Notes</label>
       <textarea id="f-notes" name="notes" data-grow
-        placeholder="Email, what their table looked like, what you nearly bought...">{{ artist.notes if editing else '' }}</textarea>
+        placeholder="Email, what their table looked like, what you nearly bought...">{{ mine.notes if editing and mine else '' }}</textarea>
     </div>
   </div>
 

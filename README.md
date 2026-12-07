@@ -9,7 +9,8 @@ pieces, zero to many per artist). CardCatalog keeps those separate, shows the
 artists as a grid of their own cards, and still exports to CSV whenever you want
 your spreadsheet back.
 
-Runs on your own machine. Nothing leaves it.
+Runs on your own machine. Nothing leaves it. Everyone in the house gets their
+own library on the one server.
 
 ## What it does
 
@@ -41,6 +42,26 @@ Runs on your own machine. Nothing leaves it.
   from the front, links unioned from both, tags from either. Straightening the
   card first measurably improves it — a test photo read as `Mariso) Vega` whole
   and `Marisol Vega` cropped. Runs locally — see *Privacy* below.
+- **A profile each, one shelf of cards.** You and your partner probably picked
+  up most of the same cards; your roommates picked up completely different
+  ones. So the *artist* is stored once and shared across everyone on the
+  server, while your wish list, how badly you want things, your notes and the
+  convention you met them at are yours alone. When you start typing a name
+  someone else already scanned, the form offers to add theirs — photos, links
+  and tags included — rather than letting you scan it twice. **Shared** lists
+  everything the others hold that you don't. Deleting a card takes it out of
+  *your* library; it only really goes when nobody else holds it. No passwords:
+  pick a name and go.
+- **Shoot both sides without leaving the page.** One button opens the camera,
+  you snap the front, flip the card, snap the back, and it closes itself. Each
+  shot goes straight into the same crop-and-read pipeline a dropped file uses —
+  no camera app, no two files to find, no upload step. (Browsers only hand out
+  the camera over https; see *Reaching it over Tailscale* for the one-line fix,
+  and without it the buttons fall back to opening your phone's camera app.)
+- **The original photo is kept.** The crop is what you see, but the full
+  uncropped shot is stored next to it, so **Re-crop** on a saved card reopens
+  the real photo months later. A crop is never a one-way door, and re-cropping
+  twice doesn't degrade the image — every cut comes off the same master copy.
 - **Tags as chips.** Type a tag, press Enter, and it becomes a chip you can
   drop again with one click; the tags already in your library sit underneath as
   chips to reuse. `prints`, `acrylic charms`, `jjk`, `commissions open`,
@@ -81,6 +102,21 @@ http://<your-machine>.<your-tailnet>.ts.net:8000
 If your Tailscale runs on the host (not in the container), that works as-is. To
 reach it from outside your tailnet — handing the share link to a friend who
 isn't on it — put it behind a Tailscale Funnel, or just send them a CSV export.
+
+**For the in-browser camera, serve it over https.** Browsers refuse
+`getUserMedia` on a plain `http://` address that isn't localhost, so the live
+two-shot camera simply won't be offered over `http://100.x.x.x:8000`. Tailscale
+will give you a real certificate for free:
+
+```bash
+tailscale serve --bg 8000
+```
+
+That publishes it at `https://<your-machine>.<your-tailnet>.ts.net` (tailnet
+only — `serve`, not `funnel`), and the camera button appears. Without it
+nothing breaks: the file inputs carry `capture="environment"`, so tapping a
+side on a phone still opens the camera directly, just by way of the system
+camera app.
 
 ### Running without Docker
 
@@ -236,7 +272,7 @@ disables the hover lifts.
 ```
 app/
   main.py        routes
-  db.py          SQLite schema and helpers -- the whole data model
+  db.py          SQLite schema, profiles, and the upgrade path
   ocr.py         Tesseract pipeline, card-text parser, front/back merging
   autocrop.py    finds the card in a photo, scores the evidence, straightens it
   importer.py    CSV column guessing and merge-on-import
@@ -248,6 +284,7 @@ app/
 tools/
   check_contrast.py   WCAG verification, reads style.css
   check_offline.sh    proves the image pipeline needs no network
+  check_migration.py  proves an older database upgrades without losing a row
   make_testset.py     renders labelled, deliberately awkward card photos
   bench_autocrop.py   scores auto-crop against those known corners
 data/            your library (gitignored) -- db + uploads

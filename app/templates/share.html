@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Wish list &middot; CardCatalog{% endblock %}
+{% block title %}{{ owner.name ~ "’s" if owner else 'A' }} wish list &middot; CardCatalog{% endblock %}
 {% block chrome %}
 <header class="topbar">
   <div class="topbar-inner">
@@ -31,7 +31,7 @@
 {% endblock %}
 {% block body %}
 
-<h1>Wish list</h1>
+<h1>{{ owner.name ~ "’s" if owner else 'The' }} wish list</h1>
 <p class="muted">
   {{ count }} item{{ '' if count == 1 else 's' }} across
   {{ grouped|length }} artist{{ '' if grouped|length == 1 else 's' }}

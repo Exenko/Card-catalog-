@@ -325,7 +325,10 @@
         });
 
         var filled = [];
-        if (setField("name", d.name, true)) filled.push("name");
+        if (setField("name", d.name, true)) {
+          filled.push("name");
+          if (window.ccCheckPool) window.ccCheckPool();
+        }
         if (setField("handle", d.handle, true)) filled.push("handle");
         if (setField("shop_name", d.shop_name, true)) filled.push("shop");
         if (d.tags && d.tags.length) {
@@ -502,6 +505,27 @@
     status.textContent = "Removed that photo. Drop another whenever you like.";
   }
 
+  function recropSaved(s) {
+    // The full photo was kept when this card was saved, so the crop can be
+    // redone from the real shot instead of from the crop.
+    var artist = s.root.closest("form").getAttribute("action").split("/").pop();
+    var side = s.root.getAttribute("data-side");
+    status.innerHTML = '<span class="spinner"></span>Opening the original\u2026';
+    fetch("/artists/" + artist + "/restage/" + side, { method: "POST" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.error) { status.textContent = d.error; return; }
+        paint(s, d);
+        s.auto = d.quad;
+        status.textContent = "Drag the corners, then use these corners to save "
+          + "the new crop.";
+        openEditor(s);
+      })
+      .catch(function () {
+        status.textContent = "Couldn't reach the server for that photo.";
+      });
+  }
+
   function forgetSaved(s) {
     s.el("remove-flag").checked = true;
     var saved = s.el("saved");
@@ -575,6 +599,7 @@
       else if (act === "whole") { recrop(s, { quad: null }); }
       else if (act === "rotate") { recrop(s, { rotate: (s.rotate + 90) % 360 }); }
       else if (act === "remove") { unstage(s); }
+      else if (act === "recrop-saved") { recropSaved(s); }
       else if (act === "forget") { forgetSaved(s); }
       else if (act === "replace") {
         s.el("input-wrap").hidden = false;
@@ -586,6 +611,241 @@
   // Changing the crop setting re-reads whatever has already been dropped.
   var toggle = document.getElementById("autocrop");
   if (toggle) toggle.addEventListener("change", scan);
+
+  // Shared with the camera: hand it a File and it behaves like a dropped one.
+  window.ccAcceptShot = function (side, file) {
+    var s = sides[side];
+    if (s) accept(s, file);
+  };
+  window.ccSides = function () { return Object.keys(sides); };
+})();
+
+// Take both sides with the camera, in one go.
+//
+// The point is that scanning a card is one motion: open the camera, shoot the
+// front, flip the card, shoot the back, done -- no going to the photos app, no
+// picking two files, no upload step. Each shot is handed straight to the same
+// pipeline a dropped file uses, so it is cropped and read on the way in.
+//
+// getUserMedia only exists in a secure context. Over plain http on a tailnet
+// IP it is simply absent, so the button is only offered when it will work and
+// the file inputs get capture="environment" instead -- which still opens the
+// camera on a phone, just via the system camera app.
+(function () {
+  var bar = document.getElementById("shoot-bar");
+  var panel = document.getElementById("shooter");
+  if (!bar || !panel) return;
+
+  var video = document.getElementById("shoot-video");
+  var title = document.getElementById("shoot-title");
+  var hint = document.getElementById("shoot-hint");
+  var flash = document.getElementById("shoot-flash");
+  var flipBtn = document.getElementById("shoot-flip");
+
+  var canShoot = !!(window.isSecureContext && navigator.mediaDevices
+                    && navigator.mediaDevices.getUserMedia);
+
+  if (!canShoot) {
+    // No live camera here, but the phone's own camera is one tap away.
+    document.querySelectorAll('[data-role="pick"]').forEach(function (input) {
+      input.setAttribute("capture", "environment");
+    });
+    var note = document.getElementById("shoot-note");
+    if (note && !window.isSecureContext && location.hostname !== "localhost") {
+      bar.hidden = false;
+      document.getElementById("shoot-open").hidden = true;
+      note.textContent = "Tapping a side opens your phone's camera directly. "
+        + "A live two-shot camera needs an https address — `tailscale serve` "
+        + "gives the server one.";
+    }
+    return;
+  }
+
+  bar.hidden = false;
+
+  var stream = null;
+  var facing = "environment";
+  var queue = [];
+  var busy = false;
+
+  function setSide(side) {
+    title.textContent = side === "front" ? "Front of the card" : "Back of the card";
+    hint.textContent = side === "front"
+      ? "Fill the frame with the card. It gets straightened and cropped after "
+        + "the shot, so a bit of table around it is fine."
+      : "Now flip the card over. This side usually carries the links.";
+  }
+
+  function open() {
+    queue = window.ccSides ? window.ccSides().slice() : ["front", "back"];
+    start();
+  }
+
+  function start() {
+    if (!queue.length) { close(); return; }
+    setSide(queue[0]);
+    panel.hidden = false;
+    document.body.classList.add("shooting");
+    if (stream) return;
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing },
+               width: { ideal: 1920 }, height: { ideal: 1440 } },
+      audio: false
+    }).then(function (s) {
+      stream = s;
+      video.srcObject = s;
+      if (navigator.mediaDevices.enumerateDevices) {
+        navigator.mediaDevices.enumerateDevices().then(function (ds) {
+          var cams = ds.filter(function (d) { return d.kind === "videoinput"; });
+          flipBtn.hidden = cams.length < 2;
+        }).catch(function () {});
+      }
+    }).catch(function (err) {
+      close();
+      var status = document.getElementById("ocr-status");
+      if (status) {
+        status.textContent = err && err.name === "NotAllowedError"
+          ? "The camera was blocked. Allow camera access for this site, or drop "
+            + "a photo in instead."
+          : "Couldn't open the camera. Drop a photo in instead.";
+      }
+    });
+  }
+
+  function stop() {
+    if (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      stream = null;
+    }
+    video.srcObject = null;
+  }
+
+  function close() {
+    panel.hidden = true;
+    document.body.classList.remove("shooting");
+    stop();
+  }
+
+  function snap() {
+    if (busy || !stream || !queue.length) return;
+    var side = queue[0];
+    var w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return;
+    busy = true;
+
+    var canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+    flash.classList.add("on");
+    setTimeout(function () { flash.classList.remove("on"); }, 160);
+
+    canvas.toBlob(function (blob) {
+      busy = false;
+      if (!blob) return;
+      var file = new File([blob], "card-" + side + ".jpg", { type: "image/jpeg" });
+      if (window.ccAcceptShot) window.ccAcceptShot(side, file);
+      queue.shift();
+      if (queue.length) {
+        setSide(queue[0]);
+      } else {
+        close();
+      }
+    }, "image/jpeg", 0.92);
+  }
+
+  document.getElementById("shoot-open").addEventListener("click", open);
+  panel.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-shoot]");
+    if (!btn) return;
+    var act = btn.getAttribute("data-shoot");
+    if (act === "snap") { snap(); }
+    else if (act === "close") { close(); }
+    else if (act === "skip") {
+      queue.shift();
+      if (queue.length) { setSide(queue[0]); } else { close(); }
+    } else if (act === "flip") {
+      facing = facing === "environment" ? "user" : "environment";
+      stop();
+      start();
+    }
+  });
+  document.addEventListener("keydown", function (e) {
+    if (panel.hidden) return;
+    if (e.key === "Escape") { close(); }
+    else if (e.key === " " || e.key === "Enter") {
+      if (document.activeElement && document.activeElement.closest("[data-shoot]")) return;
+      e.preventDefault();
+      snap();
+    }
+  });
+  window.addEventListener("pagehide", stop);
+})();
+
+// "Someone here already scanned this one."
+//
+// Typing a name, or having OCR fill one in, checks the shared pool for an
+// artist this person doesn't hold yet. Adding theirs beats scanning the same
+// card twice -- it already has the photos, links and tags.
+(function () {
+  var box = document.getElementById("pool-hit");
+  var name = document.getElementById("f-name");
+  if (!box || !name) return;
+
+  var timer = null, last = "";
+
+  function render(matches) {
+    if (!matches.length) { box.hidden = true; box.innerHTML = ""; return; }
+    box.innerHTML = "";
+    var intro = document.createElement("p");
+    intro.style.margin = "0 0 .5rem";
+    intro.innerHTML = matches.length === 1
+      ? "<strong>This one may already be here.</strong>"
+      : "<strong>These may already be here.</strong>";
+    box.appendChild(intro);
+    matches.forEach(function (m) {
+      var row = document.createElement("div");
+      row.className = "pool-row";
+      if (m.thumb) {
+        var img = document.createElement("img");
+        img.src = "/uploads/" + m.thumb;
+        img.alt = "";
+        row.appendChild(img);
+      }
+      var who = document.createElement("div");
+      who.innerHTML = "<strong></strong><br><span class=\"small muted\"></span>";
+      who.querySelector("strong").textContent =
+        m.name + (m.handle ? " (@" + m.handle + ")" : "");
+      who.querySelector("span").textContent =
+        m.who.join(" and ") + (m.who.length === 1 ? " has" : " have") + " this card";
+      row.appendChild(who);
+      var form = document.createElement("form");
+      form.method = "post";
+      form.action = "/artists/" + m.id + "/adopt";
+      form.innerHTML = '<button type="submit" class="btn btn-sm btn-primary">'
+        + "Add theirs instead</button>";
+      row.appendChild(form);
+      box.appendChild(row);
+    });
+    box.hidden = false;
+  }
+
+  function look() {
+    var q = name.value.trim();
+    if (q === last) return;
+    last = q;
+    if (q.length < 3) { render([]); return; }
+    fetch("/api/pool?q=" + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (d) { render(d.matches || []); })
+      .catch(function () {});
+  }
+
+  name.addEventListener("input", function () {
+    clearTimeout(timer);
+    timer = setTimeout(look, 350);
+  });
+  window.ccCheckPool = look;
 })();
 
 // Copy-to-clipboard for the share link.

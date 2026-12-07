@@ -143,7 +143,7 @@ def _split_tags(raw):
     return [p.strip().lower() for p in parts if p.strip()]
 
 
-def do_import(conn, headers, rows, mapping, dry_run=False):
+def do_import(conn, headers, rows, mapping, profile_id, dry_run=False):
     """Apply a confirmed mapping. Returns a summary dict."""
     # mapping keys may arrive as strings from a form post.
     mapping = {int(k): v for k, v in mapping.items() if v}
@@ -183,15 +183,20 @@ def do_import(conn, headers, rows, mapping, dry_run=False):
                 summary["artists_merged"] += 1
             else:
                 cur = conn.execute(
-                    "INSERT INTO artists (name, shop_name, handle, met_at, met_on, "
-                    "booth, interest, notes) VALUES (?,?,?,?,?,?,?,?)",
-                    (name, cell(row, "shop_name"), cell(row, "handle").lstrip("@"),
-                     cell(row, "met_at"), cell(row, "met_on"), cell(row, "booth"),
-                     _interest(cell(row, "interest")), cell(row, "notes")),
+                    "INSERT INTO artists (name, shop_name, handle) VALUES (?,?,?)",
+                    (name, cell(row, "shop_name"), cell(row, "handle").lstrip("@")),
                 )
                 artist_id = cur.lastrowid
                 summary["artists_created"] += 1
             seen[key] = artist_id
+            # The import belongs to whoever is running it: the artist may
+            # already be on the server because a housemate scanned them, but
+            # the interest, notes and convention are this person's.
+            db.add_to_library(
+                conn, profile_id, artist_id,
+                interest=_interest(cell(row, "interest")),
+                notes=cell(row, "notes"), met_at=cell(row, "met_at"),
+                met_on=cell(row, "met_on"), booth=cell(row, "booth"))
 
         tags = _split_tags(cell(row, "tags"))
         if tags:
@@ -213,16 +218,17 @@ def do_import(conn, headers, rows, mapping, dry_run=False):
             # Re-importing the same sheet must not double the wish list, so an
             # item this artist already has (same title) is left alone.
             dupe = conn.execute(
-                "SELECT 1 FROM wishlist_items WHERE artist_id=? AND lower(title)=?",
-                (artist_id, item_title.lower()),
+                "SELECT 1 FROM wishlist_items WHERE artist_id=? AND profile_id=? "
+                "AND lower(title)=?",
+                (artist_id, profile_id, item_title.lower()),
             ).fetchone()
             if dupe:
                 summary["items_duplicate"] += 1
             else:
                 conn.execute(
-                    "INSERT INTO wishlist_items (artist_id, title, url, price, status, notes) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (artist_id, item_title, url, price,
+                    "INSERT INTO wishlist_items (profile_id, artist_id, title, url, "
+                    "price, status, notes) VALUES (?,?,?,?,?,?,?)",
+                    (profile_id, artist_id, item_title, url, price,
                      _status(status_raw), item_notes),
                 )
                 summary["items_created"] += 1

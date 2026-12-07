@@ -98,6 +98,28 @@ def stage(raw_bytes, auto_crop=True):
             "width": img.width, "height": img.height}
 
 
+def stage_image(img, quad=None, rotate=0, confidence=1.0, source=""):
+    """Stage an image that is already in hand, with a crop already decided.
+
+    Used to reopen a saved card for re-cropping: the photo and the corners it
+    was cut at both come from storage rather than from a fresh upload, so
+    nothing is detected again and the editor opens where the person left it.
+    """
+    if img is None:
+        return None
+    img = img.copy()
+    img.thumbnail((MAX_EDGE, MAX_EDGE), Image.LANCZOS)
+    os.makedirs(STAGING_DIR, exist_ok=True)
+    token = secrets.token_urlsafe(12)
+    jpg, _meta = _paths(token)
+    try:
+        img.save(jpg, "JPEG", quality=92, optimize=True)
+    except OSError:
+        return None
+    _write_meta(token, quad, rotate, confidence, source)
+    return token
+
+
 def load_original(token):
     if not valid_token(token):
         return None
@@ -110,14 +132,20 @@ def load_original(token):
         return None
 
 
-def _write_meta(token, quad, rotate, confidence=None):
+def _write_meta(token, quad, rotate, confidence=None, source=None):
     _jpg, meta = _paths(token)
+    previous = _read_meta(token) if (confidence is None or source is None) else None
     if confidence is None:
-        previous = _read_meta(token)
         confidence = previous["confidence"] if previous else 0.0
+    if source is None:
+        source = previous["source"] if previous else ""
     with open(meta, "w") as fh:
         json.dump({"quad": quad, "rotate": int(rotate) % 360,
-                   "confidence": round(float(confidence), 3)}, fh)
+                   "confidence": round(float(confidence), 3),
+                   # Where this photo came from, when it was reopened from an
+                   # already-stored original: re-cropping shouldn't re-encode
+                   # and replace the master copy every time.
+                   "source": source or ""}, fh)
 
 
 def _read_meta(token):
@@ -131,7 +159,8 @@ def _read_meta(token):
             d = json.load(fh)
         return {"quad": d.get("quad"),
                 "rotate": int(d.get("rotate") or 0) % 360,
-                "confidence": float(d.get("confidence") or 0.0)}
+                "confidence": float(d.get("confidence") or 0.0),
+                "source": d.get("source") or ""}
     except Exception:
         return None
 

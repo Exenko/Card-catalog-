@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% set nav = "profiles" %}
+{% block title %}{{ 'Who are you?' if first_run else 'People' }} &middot; CardCatalog{% endblock %}
+{% block body %}
+
+{% if first_run %}
+  <h1>Who's using this?</h1>
+  <p class="muted" style="max-width:56ch">
+    Everyone in the house gets their own library. The artists themselves are
+    shared &mdash; when someone scans a card you both picked up, you add theirs
+    instead of scanning it again &mdash; but your wish list, how badly you want
+    things, and your notes are yours alone.
+  </p>
+{% else %}
+  <div class="crumb"><a href="/">Library</a> / People</div>
+  <h1>People</h1>
+  <p class="muted" style="max-width:60ch">
+    Pick whose library to look at. Cards are shared across everyone here; wish
+    lists, interest levels, notes and share links are not.
+  </p>
+{% endif %}
+
+{% if request.query_params.get('error') == 'name' %}
+  <div class="note warn">That needs a name.</div>
+{% elif request.query_params.get('error') == 'confirm' %}
+  <div class="note warn">Nothing was deleted &mdash; you have to type
+    <code>delete</code> to confirm.</div>
+{% endif %}
+
+{% if profiles %}
+<div class="people">
+  {% for p in profiles %}
+  <div class="person {{ 'on' if profile and p.id == profile.id }}">
+    <div class="person-head">
+      <span class="who-dot big" aria-hidden="true">{{ p.name[0]|upper }}</span>
+      <div>
+        <strong>{{ p.name }}</strong>
+        <div class="small muted">
+          {{ p.cards }} card{{ '' if p.cards == 1 else 's' }} &middot;
+          {{ p.wants }} open want{{ '' if p.wants == 1 else 's' }}
+          {% if profile and p.id == profile.id %}&middot; that's you right now{% endif %}
+        </div>
+      </div>
+    </div>
+    <div class="person-acts">
+      {% if not (profile and p.id == profile.id) %}
+        <form method="post" action="/profiles/{{ p.id }}/use">
+          <input type="hidden" name="next" value="{{ next }}">
+          <button class="btn btn-primary btn-sm" type="submit">Use this library</button>
+        </form>
+      {% endif %}
+      <details class="person-edit">
+        <summary class="btn btn-sm">Rename</summary>
+        <form method="post" action="/profiles/{{ p.id }}/rename" class="row"
+              style="gap:.4rem;margin-top:.45rem">
+          <input type="text" name="name" value="{{ p.name }}" aria-label="New name">
+          <button class="btn btn-sm" type="submit">Save</button>
+        </form>
+      </details>
+      <details class="person-edit">
+        <summary class="btn btn-sm btn-danger">Remove</summary>
+        <form method="post" action="/profiles/{{ p.id }}/delete" style="margin-top:.45rem">
+          <p class="hint" style="margin:0 0 .4rem">
+            Removes {{ p.name }} and their wish list. Cards someone else here
+            also holds stay put; cards only {{ p.name }} has are deleted, photos
+            and all. Type <code>delete</code> to confirm.
+          </p>
+          <div class="row" style="gap:.4rem">
+            <input type="text" name="confirm" placeholder="delete"
+                   aria-label="Type delete to confirm" autocomplete="off">
+            <button class="btn btn-sm btn-danger" type="submit">Remove {{ p.name }}</button>
+          </div>
+        </form>
+      </details>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="section" style="margin-top:1.2rem">
+  <h2>{{ 'Make your library' if first_run else 'Add someone' }}</h2>
+  <form method="post" action="/profiles" class="row" style="gap:.5rem;flex-wrap:wrap">
+    <input type="hidden" name="next" value="{{ next }}">
+    <input type="text" name="name" required placeholder="Name"
+           aria-label="Name" style="min-width:min(260px,100%)" autofocus>
+    <button class="btn btn-primary" type="submit">
+      {{ 'Start collecting' if first_run else 'Add them' }}
+    </button>
+  </form>
+  <p class="hint" style="margin-top:.5rem">
+    No passwords &mdash; anyone who can reach this server can switch between
+    libraries. It's a shelf in a shared house, not a vault.
+  </p>
+</div>
+{% endblock %}

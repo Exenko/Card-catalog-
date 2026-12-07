@@ -7,7 +7,11 @@
   <div>
     <h1>Library</h1>
     <p class="muted" style="margin:.2rem 0 0">
-      {{ artist_count }} artist{{ '' if artist_count == 1 else 's' }} catalogued
+      {{ artist_count }} artist{{ '' if artist_count == 1 else 's' }} in
+      {{ (profile.name ~ "'s") if profile and profiles|length > 1 else 'your' }} library
+      {% if pool_count %}
+        &middot; <a href="/shared">{{ pool_count }} more on the shelf here</a>
+      {% endif %}
     </p>
   </div>
 </div>
@@ -66,6 +70,9 @@
       <div class="row" style="justify-content:center">
         <a class="btn btn-primary" href="/artists/new">Add your first card</a>
         <a class="btn" href="/import">Import a CSV</a>
+        {% if pool_count %}
+          <a class="btn" href="/shared">Pick from {{ pool_count }} already here</a>
+        {% endif %}
       </div>
     {% endif %}
   </div>
@@ -126,6 +133,12 @@
           {% endif %}
           <div class="card-foot">
             <span class="pri pri-{{ r.a.interest }}">{{ interest_labels.get(r.a.interest, '') }}</span>
+            {% if r.also %}
+              <span class="shared-mark"
+                    title="{{ r.also|map(attribute='name')|join(', ') }} also {{ 'has' if r.also|length == 1 else 'have' }} this card">
+                shared
+              </span>
+            {% endif %}
             {% if r.want_total %}<span>${{ '%.0f'|format(r.want_total) }}</span>{% endif %}
           </div>
         </div>

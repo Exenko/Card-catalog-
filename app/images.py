@@ -12,6 +12,7 @@ from . import autocrop as autocrop_mod
 from .db import UPLOAD_DIR
 
 MAX_EDGE = 1600
+ORIGINAL_EDGE = 2400     # the kept-forever photo; generous but not absurd
 THUMB_EDGE = 600
 PREVIEW_EDGE = 460
 ALLOWED = {"JPEG", "PNG", "WEBP", "HEIF", "HEIC", "GIF", "BMP", "TIFF"}
@@ -81,6 +82,36 @@ def store_image(img):
     thumb.save(os.path.join(UPLOAD_DIR, f"{stem}_thumb.jpg"), "JPEG",
                quality=82, optimize=True)
     return name
+
+
+def store_original(img):
+    """Keep the uncropped photo alongside the crop.
+
+    This is what makes a crop reversible months later: the card can be re-cut
+    from the real photo instead of from an already-cropped copy, and a bad
+    auto-crop costs nothing but a click. No thumbnail -- nothing browses these.
+    """
+    if img is None:
+        return ""
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    name = "%s_full.jpg" % secrets.token_hex(8)
+    out = img.copy()
+    out.thumbnail((ORIGINAL_EDGE, ORIGINAL_EDGE), Image.LANCZOS)
+    out.save(os.path.join(UPLOAD_DIR, name), "JPEG", quality=86, optimize=True)
+    return name
+
+
+def load_upload(filename):
+    """Read a stored upload back, for re-cropping. None if it isn't there."""
+    if not filename or "/" in filename or "\\" in filename:
+        return None
+    path = os.path.join(UPLOAD_DIR, filename)
+    if not os.path.isfile(path):
+        return None
+    try:
+        return Image.open(path).convert("RGB")
+    except Exception:
+        return None
 
 
 def preview_data_url(img, edge=PREVIEW_EDGE):

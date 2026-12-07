@@ -11,16 +11,36 @@
       {% if a.handle %}@{{ a.handle }}{% endif %}
       {% if a.handle and a.shop_name %} &middot; {% endif %}
       {{ a.shop_name }}
-      {% if a.met_at %}{% if a.handle or a.shop_name %} &middot; {% endif %}met at {{ a.met_at }}{% if a.booth %}, booth {{ a.booth }}{% endif %}{% endif %}
-      {% if a.met_on %} ({{ a.met_on }}){% endif %}
+      {% if mine and mine.met_at %}{% if a.handle or a.shop_name %} &middot; {% endif %}met at {{ mine.met_at }}{% if mine.booth %}, booth {{ mine.booth }}{% endif %}{% endif %}
+      {% if mine and mine.met_on %} ({{ mine.met_on }}){% endif %}
     </p>
   </div>
-  <a class="btn" href="/artists/{{ a.id }}/edit">Edit</a>
+  {% if mine %}<a class="btn" href="/artists/{{ a.id }}/edit">Edit</a>{% endif %}
 </div>
 
+{% if not mine %}
+  <div class="note">
+    <strong>This one isn't in your library.</strong>
+    {{ also|map(attribute='name')|join(' and ') }}
+    {{ 'has' if also|length == 1 else 'have' }} this card. Add it and the
+    photos, links and tags come with it &mdash; your wish list for them starts
+    empty.
+    <form method="post" action="/artists/{{ a.id }}/adopt" style="margin-top:.6rem">
+      <button class="btn btn-primary btn-sm" type="submit">Add to my library</button>
+    </form>
+  </div>
+{% endif %}
+
 <div class="row" style="margin-bottom:1rem">
-  <span class="pri pri-{{ a.interest }}">{{ interest_labels.get(a.interest, '') }}</span>
+  {% if mine %}
+    <span class="pri pri-{{ mine.interest }}">{{ interest_labels.get(mine.interest, '') }}</span>
+  {% endif %}
   {% for t in tags %}<a class="chip" href="/?tag={{ t|urlencode }}">{{ t }}</a>{% endfor %}
+  {% if mine and also %}
+    <span class="tag plain" title="Other people here hold this card too">
+      also {{ also|map(attribute='name')|join(', ') }}
+    </span>
+  {% endif %}
 </div>
 
 {% if links %}
@@ -52,13 +72,14 @@
 </div>
 {% endif %}
 
-{% if a.notes %}
+{% if mine and mine.notes %}
 <div class="section">
   <h2>Notes</h2>
-  <p style="white-space:pre-wrap;margin:0">{{ a.notes }}</p>
+  <p style="white-space:pre-wrap;margin:0">{{ mine.notes }}</p>
 </div>
 {% endif %}
 
+{% if mine %}
 <div class="section">
   <h2>Wish list
     {% if open_total %}<span class="muted" style="font-weight:400;font-size:.9rem">
@@ -154,9 +175,24 @@
     <div class="actions"><button class="btn btn-primary" type="submit">Add to wish list</button></div>
   </form>
 </div>
+{% endif %}
 
+{% if mine %}
 <form method="post" action="/artists/{{ a.id }}/delete"
-      onsubmit="return confirm('Delete {{ a.name }} and everything on their wish list? This cannot be undone.')">
-  <button class="btn btn-danger" type="submit">Delete this artist</button>
+      onsubmit="return confirm({{ (
+        'Take ' ~ a.name ~ ' out of your library, along with your wish list for them? '
+        ~ (('The card stays on the server because ' ~ also|map(attribute='name')|join(' and ') ~ ' also '
+            ~ ('has' if also|length == 1 else 'have') ~ ' it.') if also else
+           'Nobody else here holds this card, so the card and its photos are deleted too.')
+      )|tojson }})">
+  <button class="btn btn-danger" type="submit">
+    {{ 'Remove from my library' if also else 'Delete this artist' }}
+  </button>
+  {% if also %}
+    <span class="hint" style="display:block;margin-top:.35rem">
+      {{ also|map(attribute='name')|join(' and ') }} keep{{ '' if also|length > 1 else 's' }} their copy.
+    </span>
+  {% endif %}
 </form>
+{% endif %}
 {% endblock %}

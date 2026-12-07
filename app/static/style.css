@@ -645,6 +645,107 @@ textarea[data-grow] { resize: vertical; overflow: hidden;
 .link-row { align-items: start; }
 .link-row input[name="link_label"] { margin-top: 0; }
 
+/* ---------- who's looking: the profile switcher ---------- */
+.who { position: relative; }
+.who > summary { list-style: none; cursor: pointer; display: inline-flex;
+  align-items: center; gap: .4rem; padding: .22rem .5rem .22rem .25rem;
+  border-radius: 999px; border: 1px solid var(--border-muted);
+  background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo));
+  box-shadow: var(--lift-1); font-size: .85rem; font-weight: 600;
+  color: var(--text); }
+.who > summary::-webkit-details-marker { display: none; }
+.who > summary:hover { border-color: var(--primary); }
+.who-dot { display: grid; place-items: center; width: 22px; height: 22px;
+  border-radius: 50%; font-size: .72rem; font-weight: 700; flex: 0 0 auto;
+  color: var(--on-accent); box-shadow: var(--lift-1);
+  background: linear-gradient(180deg, var(--primary-hi), var(--primary-lo)); }
+.who-dot.big { width: 34px; height: 34px; font-size: 1rem; }
+.who-name { max-width: 10ch; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.who-menu { position: absolute; right: 0; top: calc(100% + .4rem); z-index: 40;
+  min-width: 230px; padding: .4rem; border-radius: var(--radius);
+  border: 1px solid var(--border); box-shadow: var(--cast-deep);
+  background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo)); }
+.who-head { margin: .1rem .4rem .35rem; font-size: .74rem; font-weight: 700;
+  letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); }
+.who-pick { display: flex; width: 100%; align-items: center; gap: .5rem;
+  padding: .4rem .45rem; border: 0; border-radius: var(--radius-sm);
+  background: none; box-shadow: none; cursor: pointer; text-align: left;
+  font-size: .9rem; color: var(--text); }
+.who-pick:hover { background: linear-gradient(180deg, var(--highlight-hi), var(--highlight-lo)); }
+.who-pick.on { font-weight: 650; }
+.who-n { margin-left: auto; font-size: .76rem; color: var(--text-muted); }
+.who-tick { color: var(--primary); font-weight: 700; }
+.who-manage { display: block; margin-top: .3rem; padding: .4rem .45rem;
+  font-size: .84rem; border-top: 1px solid var(--border-muted); }
+
+.people { display: grid; gap: .7rem;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+.person { padding: .8rem; border-radius: var(--radius);
+  border: 1px solid var(--border-muted); box-shadow: var(--lift-1);
+  background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo)); }
+.person.on { border-color: var(--primary); box-shadow: var(--lift-2); }
+.person-head { display: flex; align-items: center; gap: .6rem;
+  margin-bottom: .6rem; }
+.person-acts { display: flex; flex-wrap: wrap; gap: .4rem; align-items: start; }
+.person-edit > summary { list-style: none; display: inline-block; }
+.person-edit > summary::-webkit-details-marker { display: none; }
+.shared-mark { font-size: .72rem; font-weight: 650; padding: .1rem .4rem;
+  border-radius: 999px; color: var(--text-muted);
+  border: 1px solid var(--border-muted);
+  background: linear-gradient(180deg, var(--bg-hi), var(--bg-lo)); }
+.pool-row { display: grid; grid-template-columns: auto 1fr auto; gap: .6rem;
+  align-items: center; padding: .4rem 0; }
+.pool-row + .pool-row { border-top: 1px solid var(--border-muted); }
+.pool-row img { width: 64px; height: 40px; object-fit: cover;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-muted); }
+
+/* ---------- the camera ---------- */
+.shoot-bar { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap;
+  margin-bottom: .9rem; }
+.shoot-bar .btn { display: inline-flex; align-items: center; gap: .45rem; }
+.shoot-bar .hint { flex: 1 1 18rem; margin: 0; }
+
+body.shooting { overflow: hidden; }
+.shooter { position: fixed; inset: 0; z-index: 90; display: grid;
+  place-items: center; padding: 1rem;
+  background: color-mix(in oklab, var(--bg-dark) 86%, black); }
+.shooter-inner { width: min(760px, 100%); display: flex; flex-direction: column;
+  gap: .6rem; padding: .8rem; border-radius: var(--radius);
+  border: 1px solid var(--border); box-shadow: var(--cast-deep);
+  background: linear-gradient(180deg, var(--bg-light-hi), var(--bg-light-lo)); }
+.shooter-head { display: flex; align-items: center; justify-content: space-between;
+  gap: .6rem; }
+.shooter-stage { position: relative; border-radius: var(--radius-sm);
+  overflow: hidden; background: #000; box-shadow: var(--sink-deep);
+  aspect-ratio: 4 / 3; }
+.shooter-stage video { width: 100%; height: 100%; object-fit: cover;
+  display: block; }
+/* A card-shaped window, so people frame the shot instead of guessing. */
+.shoot-guide { position: absolute; inset: 11% 7%; border-radius: 10px;
+  border: 2px dashed rgba(255, 255, 255, .85);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .28); pointer-events: none; }
+.shoot-flash { position: absolute; inset: 0; background: #fff; opacity: 0;
+  pointer-events: none; transition: opacity .16s ease; }
+.shoot-flash.on { opacity: .85; transition: none; }
+.shooter-acts { display: flex; align-items: center; justify-content: center;
+  gap: .8rem; flex-wrap: wrap; }
+.shutter { width: 64px; height: 64px; border-radius: 50%; padding: 0;
+  cursor: pointer; display: grid; place-items: center;
+  border: 3px solid var(--border);
+  background: linear-gradient(180deg, var(--bg-hi), var(--bg-lo));
+  box-shadow: var(--lift-2); }
+.shutter span { width: 46px; height: 46px; border-radius: 50%; display: block;
+  background: linear-gradient(180deg, var(--primary-hi), var(--primary-lo)); }
+.shutter:hover span {
+  background: linear-gradient(180deg, var(--secondary-hi), var(--secondary-lo)); }
+.shutter:focus-visible { outline: 3px solid var(--secondary); outline-offset: 3px; }
+@media (max-width: 520px) {
+  .shooter { padding: 0; }
+  .shooter-inner { height: 100%; width: 100%; border-radius: 0; }
+  .shooter-stage { flex: 1; aspect-ratio: auto; }
+}
+
 /* ---------- misc ---------- */
 .empty { text-align: center; padding: 3rem 1rem; color: var(--text-muted); }
 .empty h2 { color: var(--text); }

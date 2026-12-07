@@ -1,7 +1,10 @@
 """CardCatalog -- a library for the business cards you collect at conventions.
 
-Single-user by design: run it on your own box, reach it over Tailscale, and hand
-out one read-only share link when someone asks what's on your wish list.
+Run it on your own box and reach it over Tailscale. Everyone in the household
+gets a profile; the artists themselves are shared, so when your partner scans a
+card you both picked up, you add theirs instead of scanning it again, while
+your wish lists, interest levels and notes stay your own. Each person has their
+own read-only share link.
 """
 import os
 import secrets
@@ -20,6 +23,8 @@ from .db import (INTEREST_LABELS, PRIORITY_LABELS, STATUS_LABELS, STATUSES,
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMPORT_STAGING = os.path.join(db.DATA_DIR, "import-staging")
+PROFILE_COOKIE = "cc_profile"
+COOKIE_YEARS = 60 * 60 * 24 * 365 * 2
 
 app = FastAPI(title="CardCatalog", docs_url=None, redoc_url=None)
 templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
@@ -53,6 +58,27 @@ def _sweep_staging():
             pass
 
 
+def _profile(request, conn):
+    """Whose library this request is for, or None if nobody has been chosen.
+
+    A household of one shouldn't have to pick, so a single profile is used
+    without asking. Beyond that the cookie decides, and an unknown or deleted
+    id falls back to the picker rather than silently showing someone else's
+    cards.
+    """
+    raw = request.cookies.get(PROFILE_COOKIE)
+    if raw:
+        found = db.get_profile(conn, _int_or(raw, 0))
+        if found is not None:
+            return found
+    rows = db.all_profiles(conn)
+    return rows[0] if len(rows) == 1 else None
+
+
+def _to_picker():
+    return RedirectResponse("/profiles", status_code=303)
+
+
 def _ctx(request, **extra):
     base = {
         "request": request,
@@ -61,14 +87,27 @@ def _ctx(request, **extra):
         "status_labels": STATUS_LABELS,
         "statuses": STATUSES,
         "thumb": images.thumb_name,
+        "profile": None,
+        "profiles": [],
     }
     base.update(extra)
     return base
 
 
-def _artist_rows(conn, q="", tag="", interest="", sort="name"):
-    sql = ["SELECT a.* FROM artists a"]
-    params = []
+def _ctx_p(request, conn, profile, **extra):
+    """Page context that knows whose library is on screen."""
+    extra.setdefault("profile", profile)
+    extra.setdefault("profiles", db.all_profiles(conn))
+    return _ctx(request, **extra)
+
+
+def _artist_rows(conn, profile_id, q="", tag="", interest="", sort="name"):
+    """One person's library. The per-person columns come from the membership
+    row, so two people can hold the same card and disagree about it."""
+    sql = ["SELECT a.*, pa.interest, pa.notes, pa.met_at, pa.met_on, pa.booth",
+           "FROM artists a",
+           "JOIN profile_artists pa ON pa.artist_id = a.id AND pa.profile_id = ?"]
+    params = [profile_id]
     where = []
     if tag:
         sql.append("JOIN artist_tags at ON at.artist_id = a.id "
@@ -77,18 +116,18 @@ def _artist_rows(conn, q="", tag="", interest="", sort="name"):
         params.append(tag.lower())
     if q:
         where.append("(a.name LIKE ? OR a.shop_name LIKE ? OR a.handle LIKE ? "
-                     "OR a.notes LIKE ? OR a.met_at LIKE ?)")
+                     "OR pa.notes LIKE ? OR pa.met_at LIKE ?)")
         params += [f"%{q}%"] * 5
     if interest:
-        where.append("a.interest = ?")
+        where.append("pa.interest = ?")
         params.append(int(interest))
     if where:
         sql.append("WHERE " + " AND ".join(where))
     order = {
         "name": "a.name COLLATE NOCASE",
-        "interest": "a.interest, a.name COLLATE NOCASE",
-        "recent": "a.created_at DESC, a.id DESC",
-        "con": "a.met_at COLLATE NOCASE, a.name COLLATE NOCASE",
+        "interest": "pa.interest, a.name COLLATE NOCASE",
+        "recent": "pa.added_at DESC, a.id DESC",
+        "con": "pa.met_at COLLATE NOCASE, a.name COLLATE NOCASE",
     }.get(sort, "a.name COLLATE NOCASE")
     sql.append("GROUP BY a.id ORDER BY " + order)
 
@@ -96,13 +135,15 @@ def _artist_rows(conn, q="", tag="", interest="", sort="name"):
     for a in conn.execute(" ".join(sql), params).fetchall():
         agg = conn.execute(
             "SELECT COUNT(*) n, COALESCE(SUM(price), 0) s FROM wishlist_items "
-            "WHERE artist_id=? AND status='want'", (a["id"],)).fetchone()
+            "WHERE artist_id=? AND profile_id=? AND status='want'",
+            (a["id"], profile_id)).fetchone()
         rows.append({
             "a": a,
             "tags": db.artist_tags(conn, a["id"]),
             "links": db.artist_links(conn, a["id"]),
             "want_count": agg["n"],
             "want_total": agg["s"],
+            "also": db.holders(conn, a["id"], exclude=profile_id),
         })
     return rows
 
@@ -136,26 +177,40 @@ def _wants_autocrop(form):
 async def _incoming_photo(form, side, auto_crop):
     """The new image for one side, if the form carries one.
 
-    A staged token wins: it is the photo the user has already seen and
-    possibly re-cropped by hand, so it is used exactly as rendered rather than
-    auto-cropped a second time. A plain file upload (no JavaScript) still
-    works and is auto-cropped on the way in.
+    Returns {name, full, crop} or None. A staged token wins: it is the photo
+    the user has already seen and possibly re-cropped by hand, so it is used
+    exactly as rendered rather than auto-cropped a second time. A plain file
+    upload (no JavaScript) still works and is auto-cropped on the way in.
+
+    The untouched original is stored alongside the crop, and the corners it
+    was cut at are recorded, so the crop can be reopened and redone later.
     """
     token = (form.get(f"{side}_token") or "").strip()
     if token and staging.valid_token(token):
         rendered, _cropped = staging.render(token)
         if rendered is not None:
-            name = images.store_image(rendered)
+            meta = staging._read_meta(token) or {}
+            # Reopened from a photo already in storage? Keep that master copy
+            # rather than re-encoding it on every re-crop.
+            kept = meta.get("source") or ""
+            if kept and images.load_upload(kept) is None:
+                kept = ""
+            full = kept or images.store_original(staging.load_original(token))
+            shot = {"name": images.store_image(rendered), "full": full,
+                    "crop": db.crop_json(meta.get("quad"), meta.get("rotate"))}
             staging.discard(token)
-            return name
+            return shot
         staging.discard(token)
     upload = form.get(f"card_{side}")
     if hasattr(upload, "read"):
         raw = await upload.read()
         if raw:
             name, _cropped = images.save_card_image(raw, auto_crop)
-            return name
-    return ""
+            if name:
+                return {"name": name,
+                        "full": images.store_original(images.decode(raw)),
+                        "crop": ""}
+    return None
 
 
 def _price_or_none(value):
@@ -174,14 +229,20 @@ def _price_or_none(value):
 def index(request: Request, q: str = "", tag: str = "", interest: str = "",
           sort: str = "name", view: str = "grid"):
     with db.db() as conn:
-        rows = _artist_rows(conn, q, tag, interest, sort)
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        rows = _artist_rows(conn, me["id"], q, tag, interest, sort)
         totals = conn.execute(
             "SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM wishlist_items "
-            "WHERE status='want'").fetchone()
-        return templates.TemplateResponse(request, "index.html", _ctx(
-            request, rows=rows, tags=db.all_tags(conn), q=q, tag=tag,
-            interest=interest, sort=sort, view=view,
-            artist_count=conn.execute("SELECT COUNT(*) c FROM artists").fetchone()["c"],
+            "WHERE status='want' AND profile_id=?", (me["id"],)).fetchone()
+        mine = conn.execute("SELECT COUNT(*) c FROM profile_artists WHERE profile_id=?",
+                            (me["id"],)).fetchone()["c"]
+        return templates.TemplateResponse(request, "index.html", _ctx_p(
+            request, conn, me, rows=rows, tags=db.all_tags(conn, me["id"]),
+            q=q, tag=tag, interest=interest, sort=sort, view=view,
+            artist_count=mine,
+            pool_count=len(db.elsewhere_in_pool(conn, me["id"], limit=999)),
             want_count=totals["n"], want_total=totals["s"],
         ))
 
@@ -189,23 +250,33 @@ def index(request: Request, q: str = "", tag: str = "", interest: str = "",
 @app.get("/artists/new", response_class=HTMLResponse)
 def artist_new(request: Request):
     with db.db() as conn:
-        return templates.TemplateResponse(request, "artist_form.html", _ctx(
-            request, artist=None, tags=[], links=[], all_tags=db.all_tags(conn)))
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        return templates.TemplateResponse(request, "artist_form.html", _ctx_p(
+            request, conn, me, artist=None, mine=None, tags=[], links=[],
+            all_tags=db.all_tags(conn)))
 
 
 @app.get("/artists/{artist_id}", response_class=HTMLResponse)
 def artist_detail(request: Request, artist_id: int):
     with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
         a = conn.execute("SELECT * FROM artists WHERE id=?", (artist_id,)).fetchone()
         if not a:
             raise HTTPException(404, "No such artist")
+        mine = db.membership(conn, me["id"], artist_id)
         items = conn.execute(
-            "SELECT * FROM wishlist_items WHERE artist_id=? "
+            "SELECT * FROM wishlist_items WHERE artist_id=? AND profile_id=? "
             "ORDER BY CASE status WHEN 'want' THEN 0 ELSE 1 END, priority, id",
-            (artist_id,)).fetchall()
+            (artist_id, me["id"])).fetchall()
         open_total = sum(i["price"] or 0 for i in items if i["status"] == "want")
-        return templates.TemplateResponse(request, "artist.html", _ctx(
-            request, a=a, tags=db.artist_tags(conn, artist_id),
+        return templates.TemplateResponse(request, "artist.html", _ctx_p(
+            request, conn, me, a=a, mine=mine,
+            also=db.holders(conn, artist_id, exclude=me["id"]),
+            tags=db.artist_tags(conn, artist_id),
             links=db.artist_links(conn, artist_id), items=items,
             open_total=open_total))
 
@@ -213,11 +284,19 @@ def artist_detail(request: Request, artist_id: int):
 @app.get("/artists/{artist_id}/edit", response_class=HTMLResponse)
 def artist_edit(request: Request, artist_id: int):
     with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
         a = conn.execute("SELECT * FROM artists WHERE id=?", (artist_id,)).fetchone()
         if not a:
             raise HTTPException(404, "No such artist")
-        return templates.TemplateResponse(request, "artist_form.html", _ctx(
-            request, artist=a, tags=db.artist_tags(conn, artist_id),
+        mine = db.membership(conn, me["id"], artist_id)
+        if mine is None:
+            return RedirectResponse(f"/artists/{artist_id}", status_code=303)
+        return templates.TemplateResponse(request, "artist_form.html", _ctx_p(
+            request, conn, me, artist=a, mine=mine,
+            also=db.holders(conn, artist_id, exclude=me["id"]),
+            tags=db.artist_tags(conn, artist_id),
             links=db.artist_links(conn, artist_id), all_tags=db.all_tags(conn)))
 
 
@@ -229,21 +308,31 @@ async def artist_create(request: Request):
         return RedirectResponse("/artists/new?error=name", status_code=303)
 
     auto_crop = _wants_autocrop(form)
-    front_name = await _incoming_photo(form, "front", auto_crop)
-    back_name = await _incoming_photo(form, "back", auto_crop)
+    front = await _incoming_photo(form, "front", auto_crop)
+    back = await _incoming_photo(form, "back", auto_crop)
 
     with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
         cur = conn.execute(
-            "INSERT INTO artists (name, shop_name, handle, met_at, met_on, booth, "
-            "interest, notes, card_front, card_back, ocr_text) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO artists (name, shop_name, handle, card_front, card_back, "
+            "front_full, back_full, front_crop, back_crop, ocr_text) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (name, (form.get("shop_name") or "").strip(),
              (form.get("handle") or "").strip().lstrip("@"),
-             (form.get("met_at") or "").strip(), (form.get("met_on") or "").strip(),
-             (form.get("booth") or "").strip(), _int_or(form.get("interest"), 2),
-             (form.get("notes") or "").strip(), front_name, back_name,
+             (front or {}).get("name", ""), (back or {}).get("name", ""),
+             (front or {}).get("full", ""), (back or {}).get("full", ""),
+             (front or {}).get("crop", ""), (back or {}).get("crop", ""),
              (form.get("ocr_text") or "").strip()))
         artist_id = cur.lastrowid
+        db.add_to_library(
+            conn, me["id"], artist_id,
+            interest=_int_or(form.get("interest"), 2),
+            notes=(form.get("notes") or "").strip(),
+            met_at=(form.get("met_at") or "").strip(),
+            met_on=(form.get("met_on") or "").strip(),
+            booth=(form.get("booth") or "").strip())
         db.set_artist_tags(conn, artist_id, importer._split_tags(form.get("tags") or ""))
         db.set_artist_links(conn, artist_id, _form_links(form))
     return RedirectResponse(f"/artists/{artist_id}", status_code=303)
@@ -257,46 +346,120 @@ async def artist_update(request: Request, artist_id: int):
         return RedirectResponse(f"/artists/{artist_id}/edit?error=name", status_code=303)
 
     with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
         a = conn.execute("SELECT * FROM artists WHERE id=?", (artist_id,)).fetchone()
         if not a:
             raise HTTPException(404, "No such artist")
+        if db.membership(conn, me["id"], artist_id) is None:
+            # Not your card. Editing it would change it for whoever does hold it.
+            return RedirectResponse(f"/artists/{artist_id}", status_code=303)
 
         auto_crop = _wants_autocrop(form)
-        names = {"front": a["card_front"], "back": a["card_back"]}
+        photo = {"front": {"name": a["card_front"], "full": a["front_full"],
+                           "crop": a["front_crop"]},
+                 "back": {"name": a["card_back"], "full": a["back_full"],
+                          "crop": a["back_crop"]}}
         for side in ("front", "back"):
-            current = names[side]
-            saved = await _incoming_photo(form, side, auto_crop)
-            if saved:
-                images.delete_card_image(current)
-                names[side] = saved
+            was = photo[side]
+            shot = await _incoming_photo(form, side, auto_crop)
+            if shot:
+                # Only unlink what the new shot actually replaces -- a re-crop
+                # reuses the same original, and deleting it would throw away
+                # the thing that makes the next re-crop possible.
+                if was["name"] != shot["name"]:
+                    images.delete_card_image(was["name"])
+                if was["full"] and was["full"] != shot["full"]:
+                    images.delete_card_image(was["full"])
+                photo[side] = shot
             elif form.get(f"remove_card_{side}"):
-                images.delete_card_image(current)
-                names[side] = ""
-        front_name, back_name = names["front"], names["back"]
+                images.delete_card_image(was["name"])
+                images.delete_card_image(was["full"])
+                photo[side] = {"name": "", "full": "", "crop": ""}
 
         conn.execute(
-            "UPDATE artists SET name=?, shop_name=?, handle=?, met_at=?, met_on=?, "
-            "booth=?, interest=?, notes=?, card_front=?, card_back=?, "
+            "UPDATE artists SET name=?, shop_name=?, handle=?, card_front=?, "
+            "card_back=?, front_full=?, back_full=?, front_crop=?, back_crop=?, "
             "updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (name, (form.get("shop_name") or "").strip(),
              (form.get("handle") or "").strip().lstrip("@"),
-             (form.get("met_at") or "").strip(), (form.get("met_on") or "").strip(),
-             (form.get("booth") or "").strip(), _int_or(form.get("interest"), 2),
-             (form.get("notes") or "").strip(), front_name, back_name, artist_id))
+             photo["front"]["name"], photo["back"]["name"],
+             photo["front"]["full"], photo["back"]["full"],
+             photo["front"]["crop"], photo["back"]["crop"], artist_id))
+        db.update_membership(
+            conn, me["id"], artist_id,
+            interest=_int_or(form.get("interest"), 2),
+            notes=(form.get("notes") or "").strip(),
+            met_at=(form.get("met_at") or "").strip(),
+            met_on=(form.get("met_on") or "").strip(),
+            booth=(form.get("booth") or "").strip())
         db.set_artist_tags(conn, artist_id, importer._split_tags(form.get("tags") or ""))
         db.set_artist_links(conn, artist_id, _form_links(form))
     return RedirectResponse(f"/artists/{artist_id}", status_code=303)
 
 
 @app.post("/artists/{artist_id}/delete")
-def artist_delete(artist_id: int):
+def artist_delete(request: Request, artist_id: int):
+    """Take this artist out of *your* library.
+
+    The card itself only disappears when nobody else holds it. Deleting your
+    copy must never delete your partner's.
+    """
     with db.db() as conn:
-        a = conn.execute("SELECT * FROM artists WHERE id=?", (artist_id,)).fetchone()
-        if a:
-            images.delete_card_image(a["card_front"])
-            images.delete_card_image(a["card_back"])
-            conn.execute("DELETE FROM artists WHERE id=?", (artist_id,))
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        for filename in db.remove_from_library(conn, me["id"], artist_id):
+            images.delete_card_image(filename)
     return RedirectResponse("/", status_code=303)
+
+
+@app.post("/artists/{artist_id}/adopt")
+def artist_adopt(request: Request, artist_id: int):
+    """Add a card someone else on this server already scanned."""
+    with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        if conn.execute("SELECT 1 FROM artists WHERE id=?", (artist_id,)).fetchone():
+            db.add_to_library(conn, me["id"], artist_id)
+    return RedirectResponse(f"/artists/{artist_id}", status_code=303)
+
+
+@app.get("/shared", response_class=HTMLResponse)
+def shared_pool(request: Request, q: str = ""):
+    """Cards the other people here hold that you don't."""
+    with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        found = db.elsewhere_in_pool(conn, me["id"], q.strip(), limit=200)
+        rows = [{"a": a, "tags": db.artist_tags(conn, a["id"]),
+                 "who": db.holders(conn, a["id"])} for a in found]
+        return templates.TemplateResponse(request, "shared.html", _ctx_p(
+            request, conn, me, rows=rows, q=q))
+
+
+@app.get("/api/pool")
+def api_pool(request: Request, q: str = ""):
+    """Used by the add-card form to say 'someone already scanned this one'."""
+    q = q.strip()
+    if len(q) < 3:
+        return JSONResponse({"matches": []})
+    with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return JSONResponse({"matches": []})
+        out = []
+        for a in db.elsewhere_in_pool(conn, me["id"], q, limit=5):
+            out.append({
+                "id": a["id"], "name": a["name"], "handle": a["handle"],
+                "shop_name": a["shop_name"],
+                "thumb": images.thumb_name(a["card_front"]),
+                "who": [w["name"] for w in db.holders(conn, a["id"])],
+            })
+        return JSONResponse({"matches": out})
 
 
 # ---------------------------------------------------------------- wishlist
@@ -305,14 +468,17 @@ def artist_delete(artist_id: int):
 def wishlist(request: Request, status: str = "want", sort: str = "priority",
              con: str = "", budget: str = ""):
     with db.db() as conn:
-        where, params = [], []
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        where, params = ["i.profile_id = ?"], [me["id"]]
         if status and status != "all":
             where.append("i.status = ?")
             params.append(status)
         if con:
             where.append("i.target_con = ?")
             params.append(con)
-        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        clause = "WHERE " + " AND ".join(where)
         order = {
             "priority": "i.priority, a.name COLLATE NOCASE",
             "price_desc": "i.price IS NULL, i.price DESC",
@@ -328,11 +494,12 @@ def wishlist(request: Request, status: str = "want", sort: str = "priority",
         unpriced = sum(1 for i in items if i["price"] is None)
         cons = [r["target_con"] for r in conn.execute(
             "SELECT DISTINCT target_con FROM wishlist_items "
-            "WHERE target_con <> '' ORDER BY target_con")]
-        return templates.TemplateResponse(request, "wishlist.html", _ctx(
-            request, items=items, total=total, unpriced=unpriced, status=status,
-            sort=sort, con=con, cons=cons, budget=_price_or_none(budget),
-            share_token=db.get_setting(conn, "share_token")))
+            "WHERE target_con <> '' AND profile_id=? ORDER BY target_con",
+            (me["id"],))]
+        return templates.TemplateResponse(request, "wishlist.html", _ctx_p(
+            request, conn, me, items=items, total=total, unpriced=unpriced,
+            status=status, sort=sort, con=con, cons=cons,
+            budget=_price_or_none(budget), share_token=me["share_token"]))
 
 
 @app.post("/artists/{artist_id}/items")
@@ -342,10 +509,14 @@ async def item_create(request: Request, artist_id: int):
     if not title:
         return RedirectResponse(f"/artists/{artist_id}?error=title", status_code=303)
     with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        db.add_to_library(conn, me["id"], artist_id)
         conn.execute(
-            "INSERT INTO wishlist_items (artist_id, title, url, price, priority, "
-            "status, target_con, notes) VALUES (?,?,?,?,?,?,?,?)",
-            (artist_id, title, (form.get("url") or "").strip(),
+            "INSERT INTO wishlist_items (profile_id, artist_id, title, url, price, "
+            "priority, status, target_con, notes) VALUES (?,?,?,?,?,?,?,?,?)",
+            (me["id"], artist_id, title, (form.get("url") or "").strip(),
              _price_or_none(form.get("price")), _int_or(form.get("priority"), 2),
              (form.get("status") or "want"), (form.get("target_con") or "").strip(),
              (form.get("notes") or "").strip()))
@@ -357,8 +528,12 @@ async def item_update(request: Request, item_id: int):
     form = await request.form()
     back = form.get("back") or "/wishlist"
     with db.db() as conn:
-        row = conn.execute("SELECT artist_id FROM wishlist_items WHERE id=?",
-                           (item_id,)).fetchone()
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        row = conn.execute(
+            "SELECT artist_id FROM wishlist_items WHERE id=? AND profile_id=?",
+            (item_id, me["id"])).fetchone()
         if not row:
             raise HTTPException(404, "No such item")
         conn.execute(
@@ -379,8 +554,12 @@ async def item_status(request: Request, item_id: int):
         status = "want"
     back = form.get("back") or "/wishlist"
     with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
         conn.execute("UPDATE wishlist_items SET status=?, "
-                     "updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, item_id))
+                     "updated_at=CURRENT_TIMESTAMP WHERE id=? AND profile_id=?",
+                     (status, item_id, me["id"]))
     return RedirectResponse(back, status_code=303)
 
 
@@ -389,7 +568,11 @@ async def item_delete(request: Request, item_id: int):
     form = await request.form()
     back = form.get("back") or "/wishlist"
     with db.db() as conn:
-        conn.execute("DELETE FROM wishlist_items WHERE id=?", (item_id,))
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        conn.execute("DELETE FROM wishlist_items WHERE id=? AND profile_id=?",
+                     (item_id, me["id"]))
     return RedirectResponse(back, status_code=303)
 
 
@@ -398,8 +581,11 @@ async def item_delete(request: Request, item_id: int):
 @app.get("/tags", response_class=HTMLResponse)
 def tags_page(request: Request):
     with db.db() as conn:
-        return templates.TemplateResponse(request, "tags.html", _ctx(
-            request, tags=db.all_tags(conn)))
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        return templates.TemplateResponse(request, "tags.html", _ctx_p(
+            request, conn, me, tags=db.all_tags(conn, me["id"])))
 
 
 @app.post("/tags/{tag_id}/rename")
@@ -540,6 +726,39 @@ async def recrop_endpoint(request: Request):
     return JSONResponse(_side_payload(token))
 
 
+@app.post("/artists/{artist_id}/restage/{side}")
+def restage_saved(request: Request, artist_id: int, side: str):
+    """Reopen a saved card's original photo in the crop editor.
+
+    This is what keeping the full photo buys: months later the crop can be
+    redone from the real shot rather than from an already-cropped copy.
+    """
+    if side not in ("front", "back"):
+        raise HTTPException(404, "No such side")
+    with db.db() as conn:
+        me = _profile(request, conn)
+        if me is None:
+            return JSONResponse({"error": "pick a profile first"}, status_code=403)
+        a = conn.execute("SELECT * FROM artists WHERE id=?", (artist_id,)).fetchone()
+        if not a or db.membership(conn, me["id"], artist_id) is None:
+            raise HTTPException(404, "No such artist")
+        original = images.load_upload(a["%s_full" % side])
+        if original is None:
+            return JSONResponse(
+                {"error": "the original photo for this side wasn't kept -- "
+                          "cards added before originals were stored only have "
+                          "the crop. Take a new photo to re-crop."},
+                status_code=404)
+        quad, rotate = db.read_crop(a["%s_crop" % side])
+    staging.sweep()
+    token = staging.stage_image(original, quad, rotate,
+                                source=a["%s_full" % side])
+    if token is None:
+        return JSONResponse({"error": "could not reopen that photo"},
+                            status_code=500)
+    return JSONResponse(_side_payload(token))
+
+
 @app.post("/unstage")
 async def unstage_endpoint(request: Request):
     """Forget a staged photo -- the user removed it before saving."""
@@ -587,7 +806,11 @@ async def import_preview(request: Request, csv_file: UploadFile = File(...)):
         fh.write(raw)
 
     with db.db() as conn:
-        summary = importer.do_import(conn, headers, rows, mapping, dry_run=True)
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        summary = importer.do_import(conn, headers, rows, mapping, me["id"],
+                                     dry_run=True)
 
     return templates.TemplateResponse(request, "import.html", _ctx(
         request, stage="map", token=token, headers=headers,
@@ -616,7 +839,10 @@ async def import_commit(request: Request):
             mapping[key[4:]] = value
 
     with db.db() as conn:
-        summary = importer.do_import(conn, headers, rows, mapping)
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        summary = importer.do_import(conn, headers, rows, mapping, me["id"])
     os.remove(path)
 
     return templates.TemplateResponse(request, "import.html", _ctx(
@@ -626,47 +852,67 @@ async def import_commit(request: Request):
 # ---------------------------------------------------------------- export
 
 @app.get("/export/{which}.csv")
-def export(which: str, status: str = "want"):
+def export(request: Request, which: str, status: str = "want"):
     makers = {
-        "sheet": lambda c: exporter.sheet_csv(c),
-        "artists": lambda c: exporter.artists_csv(c),
-        "wishlist": lambda c: exporter.wishlist_csv(c, status),
-        "mywishlist": lambda c: exporter.mywishlist_csv(c),
+        "sheet": lambda c, p: exporter.sheet_csv(c, p),
+        "artists": lambda c, p: exporter.artists_csv(c, p),
+        "wishlist": lambda c, p: exporter.wishlist_csv(c, p, status),
+        "mywishlist": lambda c, p: exporter.mywishlist_csv(c, p),
     }
     if which not in makers:
         raise HTTPException(404, "Unknown export")
     with db.db() as conn:
-        body = makers[which](conn)
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        body = makers[which](conn, me["id"])
+        stem = db.slugify(me["name"])
     return PlainTextResponse(body, media_type="text/csv", headers={
-        "Content-Disposition": f'attachment; filename="cardcatalog-{which}.csv"'})
+        "Content-Disposition":
+            f'attachment; filename="cardcatalog-{stem}-{which}.csv"'})
 
 
 @app.get("/export", response_class=HTMLResponse)
 def export_page(request: Request):
     with db.db() as conn:
-        return templates.TemplateResponse(request, "export.html", _ctx(
-            request, share_token=db.get_setting(conn, "share_token")))
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        return templates.TemplateResponse(request, "export.html", _ctx_p(
+            request, conn, me, share_token=me["share_token"]))
 
 
 # ---------------------------------------------------------------- sharing
 
 @app.post("/share/rotate")
-def share_rotate():
+def share_rotate(request: Request):
     with db.db() as conn:
-        db.set_setting(conn, "share_token", secrets.token_urlsafe(12))
+        me = _profile(request, conn)
+        if me is None:
+            return _to_picker()
+        conn.execute("UPDATE profiles SET share_token=? WHERE id=?",
+                     (secrets.token_urlsafe(12), me["id"]))
     return RedirectResponse("/export", status_code=303)
 
 
 @app.get("/share/{token}", response_class=HTMLResponse)
 def share_view(request: Request, token: str):
+    """One person's open wants, read-only. Each profile has its own link, so
+    handing yours out never exposes anyone else's library."""
     with db.db() as conn:
-        if not secrets.compare_digest(token, db.get_setting(conn, "share_token", "x")):
+        owner = None
+        for candidate in db.all_profiles(conn):
+            if secrets.compare_digest(token, candidate["share_token"]):
+                owner = candidate
+                break
+        if owner is None:
             raise HTTPException(404, "Not found")
         rows = conn.execute(
             "SELECT i.*, a.name AS artist, a.id AS aid, a.handle, a.card_front "
             "FROM wishlist_items i JOIN artists a ON a.id = i.artist_id "
-            "WHERE i.status='want' "
-            "ORDER BY i.priority, a.name COLLATE NOCASE, i.title").fetchall()
+            "WHERE i.status='want' AND i.profile_id=? "
+            "ORDER BY i.priority, a.name COLLATE NOCASE, i.title",
+            (owner["id"],)).fetchall()
         grouped = {}
         for r in rows:
             grouped.setdefault((r["aid"], r["artist"], r["handle"]), []).append(r)
@@ -674,8 +920,77 @@ def share_view(request: Request, token: str):
             aid: db.artist_links(conn, aid) for (aid, _n, _h) in grouped
         }
         return templates.TemplateResponse(request, "share.html", _ctx(
-            request, grouped=grouped, artist_links=artist_links,
+            request, grouped=grouped, artist_links=artist_links, owner=owner,
             total=sum(r["price"] or 0 for r in rows), count=len(rows)))
+
+
+# ---------------------------------------------------------------- profiles
+
+@app.get("/profiles", response_class=HTMLResponse)
+def profiles_page(request: Request, next: str = "/"):
+    with db.db() as conn:
+        rows = db.all_profiles(conn)
+        current = _profile(request, conn)
+        return templates.TemplateResponse(request, "profiles.html", _ctx(
+            request, profiles=rows, profile=current, next=next,
+            first_run=not rows))
+
+
+@app.post("/profiles")
+async def profile_create(request: Request):
+    form = await request.form()
+    name = (form.get("name") or "").strip()
+    if not name:
+        return RedirectResponse("/profiles?error=name", status_code=303)
+    with db.db() as conn:
+        new_id = db.create_profile(conn, name)
+    # Whoever just made a profile is presumably about to use it.
+    response = RedirectResponse(form.get("next") or "/", status_code=303)
+    _set_profile_cookie(response, new_id)
+    return response
+
+
+@app.post("/profiles/{profile_id}/use")
+async def profile_use(request: Request, profile_id: int):
+    form = await request.form()
+    with db.db() as conn:
+        if db.get_profile(conn, profile_id) is None:
+            return _to_picker()
+    response = RedirectResponse(form.get("next") or "/", status_code=303)
+    _set_profile_cookie(response, profile_id)
+    return response
+
+
+@app.post("/profiles/{profile_id}/rename")
+async def profile_rename(request: Request, profile_id: int):
+    form = await request.form()
+    with db.db() as conn:
+        db.rename_profile(conn, profile_id, form.get("name") or "")
+    return RedirectResponse("/profiles", status_code=303)
+
+
+@app.post("/profiles/{profile_id}/delete")
+async def profile_delete(request: Request, profile_id: int):
+    """Remove a person. Cards nobody else holds go with them; shared ones stay."""
+    form = await request.form()
+    if (form.get("confirm") or "").strip().lower() != "delete":
+        return RedirectResponse("/profiles?error=confirm", status_code=303)
+    with db.db() as conn:
+        for filename in db.delete_profile(conn, profile_id):
+            images.delete_card_image(filename)
+        remaining = db.all_profiles(conn)
+    response = RedirectResponse("/profiles", status_code=303)
+    if str(profile_id) == (request.cookies.get(PROFILE_COOKIE) or ""):
+        if remaining:
+            _set_profile_cookie(response, remaining[0]["id"])
+        else:
+            response.delete_cookie(PROFILE_COOKIE)
+    return response
+
+
+def _set_profile_cookie(response, profile_id):
+    response.set_cookie(PROFILE_COOKIE, str(profile_id), max_age=COOKIE_YEARS,
+                        httponly=True, samesite="lax", path="/")
 
 
 # ---------------------------------------------------------------- uploads

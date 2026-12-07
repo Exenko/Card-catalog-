@@ -9,6 +9,12 @@ import csv
 import io
 
 
+# One person's library: the artist's facts plus that person's own opinion.
+_MINE = ("SELECT a.*, pa.interest, pa.notes, pa.met_at, pa.met_on, pa.booth "
+         "FROM artists a JOIN profile_artists pa ON pa.artist_id = a.id "
+         "WHERE pa.profile_id = ? ORDER BY a.name COLLATE NOCASE")
+
+
 def _write(headers, rows):
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
@@ -31,21 +37,21 @@ def _links(conn, artist_id):
             (artist_id,)))
 
 
-def sheet_csv(conn):
+def sheet_csv(conn, profile_id):
     """Flat artist x item join -- the Google Sheets round-trip format.
     Re-importing this file reproduces the library, so it doubles as a backup."""
     headers = ["Artist", "Shop", "Handle", "Tags", "Met at", "Met on", "Booth",
                "Interest", "Artist notes", "Links",
                "Item", "Link", "Price", "Status", "Priority", "Target con", "Item notes"]
     rows = []
-    for a in conn.execute("SELECT * FROM artists ORDER BY name COLLATE NOCASE"):
+    for a in conn.execute(_MINE, (profile_id,)):
         base = [a["name"], a["shop_name"], ("@" + a["handle"]) if a["handle"] else "",
                 _tags(conn, a["id"]), a["met_at"], a["met_on"], a["booth"],
                 {1: "Must buy", 2: "Like", 3: "Maybe"}.get(a["interest"], ""),
                 a["notes"], _links(conn, a["id"])]
         items = conn.execute(
-            "SELECT * FROM wishlist_items WHERE artist_id=? ORDER BY priority, id",
-            (a["id"],)).fetchall()
+            "SELECT * FROM wishlist_items WHERE artist_id=? AND profile_id=? "
+            "ORDER BY priority, id", (a["id"], profile_id)).fetchall()
         if not items:
             rows.append(base + ["", "", "", "", "", "", ""])
         for it in items:
@@ -58,14 +64,15 @@ def sheet_csv(conn):
     return _write(headers, rows)
 
 
-def artists_csv(conn):
+def artists_csv(conn, profile_id):
     headers = ["Artist", "Shop", "Handle", "Tags", "Met at", "Met on", "Booth",
                "Interest", "Notes", "Links", "Open wants", "Open total"]
     rows = []
-    for a in conn.execute("SELECT * FROM artists ORDER BY name COLLATE NOCASE"):
+    for a in conn.execute(_MINE, (profile_id,)):
         agg = conn.execute(
             "SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM wishlist_items "
-            "WHERE artist_id=? AND status='want'", (a["id"],)).fetchone()
+            "WHERE artist_id=? AND profile_id=? AND status='want'",
+            (a["id"], profile_id)).fetchone()
         rows.append([a["name"], a["shop_name"], ("@" + a["handle"]) if a["handle"] else "",
                      _tags(conn, a["id"]), a["met_at"], a["met_on"], a["booth"],
                      {1: "Must buy", 2: "Like", 3: "Maybe"}.get(a["interest"], ""),
@@ -74,12 +81,13 @@ def artists_csv(conn):
     return _write(headers, rows)
 
 
-def wishlist_csv(conn, status="want"):
+def wishlist_csv(conn, profile_id, status="want"):
     headers = ["Priority", "Artist", "Item", "Price", "Link", "Status",
                "Target con", "Notes"]
-    where, params = "", []
+    where, params = "WHERE i.profile_id=?", [profile_id]
     if status and status != "all":
-        where, params = "WHERE i.status=?", [status]
+        where += " AND i.status=?"
+        params.append(status)
     rows = []
     for r in conn.execute(
         f"SELECT i.*, a.name AS artist FROM wishlist_items i "
@@ -93,14 +101,15 @@ def wishlist_csv(conn, status="want"):
     return _write(headers, rows)
 
 
-def mywishlist_csv(conn):
+def mywishlist_csv(conn, profile_id):
     """Minimal name/url/price/notes shape that generic wishlist sites import."""
     headers = ["Name", "URL", "Price", "Quantity", "Notes"]
     rows = []
     for r in conn.execute(
         "SELECT i.*, a.name AS artist FROM wishlist_items i "
         "JOIN artists a ON a.id=i.artist_id WHERE i.status='want' "
-        "ORDER BY i.priority, a.name COLLATE NOCASE"):
+        "AND i.profile_id=? ORDER BY i.priority, a.name COLLATE NOCASE",
+        (profile_id,)):
         note_bits = [b for b in (r["notes"], r["target_con"]) if b]
         rows.append([
             f"{r['title']} - {r['artist']}",

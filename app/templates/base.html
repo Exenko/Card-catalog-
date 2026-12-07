@@ -35,9 +35,35 @@
       <a href="/" class="{{ 'on' if nav == 'library' }}">Library</a>
       <a href="/wishlist" class="{{ 'on' if nav == 'wishlist' }}">Wish list</a>
       <a href="/tags" class="{{ 'on' if nav == 'tags' }}">Tags</a>
+      {% if profiles and profiles|length > 1 %}
+        <a href="/shared" class="{{ 'on' if nav == 'shared' }}">Shared</a>
+      {% endif %}
       <a href="/import" class="{{ 'on' if nav == 'import' }}">Import</a>
       <a href="/export" class="{{ 'on' if nav == 'export' }}">Export &amp; share</a>
       <a href="/artists/new" class="btn btn-primary btn-sm">+ Add card</a>
+      {% if profile %}
+        <details class="who">
+          <summary title="Whose library you're looking at">
+            <span class="who-dot" aria-hidden="true">{{ profile.name[0]|upper }}</span>
+            <span class="who-name">{{ profile.name }}</span>
+          </summary>
+          <div class="who-menu">
+            <p class="who-head">Looking at</p>
+            {% for p in profiles %}
+              <form method="post" action="/profiles/{{ p.id }}/use">
+                <input type="hidden" name="next" value="{{ request.url.path }}">
+                <button type="submit" class="who-pick {{ 'on' if p.id == profile.id }}">
+                  <span class="who-dot" aria-hidden="true">{{ p.name[0]|upper }}</span>
+                  <span>{{ p.name }}</span>
+                  <span class="who-n">{{ p.cards }}</span>
+                  {% if p.id == profile.id %}<span class="who-tick">&check;</span>{% endif %}
+                </button>
+              </form>
+            {% endfor %}
+            <a class="who-manage" href="/profiles">Manage people&hellip;</a>
+          </div>
+        </details>
+      {% endif %}
       <button type="button" id="theme-toggle" title="Switch light / dark theme"
               aria-label="Switch light or dark theme">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none"

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% set nav = "shared" %}
+{% block title %}Shared cards &middot; CardCatalog{% endblock %}
+{% block body %}
+
+<div class="crumb"><a href="/">Library</a> / Shared</div>
+<h1>Cards the others have</h1>
+<p class="muted" style="max-width:62ch">
+  Artists someone else on this server has catalogued and you haven't. Adding one
+  puts it in your library with its photos, links and tags already filled in
+  &mdash; you just add what <em>you</em> want from them.
+</p>
+
+<form class="filters" method="get" action="/shared">
+  <input type="search" name="q" value="{{ q }}" placeholder="Search their cards"
+         aria-label="Search shared cards" style="min-width:min(280px,100%)">
+  <button class="btn" type="submit">Search</button>
+  {% if q %}<a class="btn" href="/shared">Clear</a>{% endif %}
+</form>
+
+{% if rows %}
+<div class="grid">
+  {% for r in rows %}
+  <article class="card">
+    <a class="card-art" href="/artists/{{ r.a.id }}">
+      {% if r.a.card_front %}
+        <img src="/uploads/{{ thumb(r.a.card_front) }}" alt="Card for {{ r.a.name }}" loading="lazy">
+      {% else %}
+        <div class="card-art-empty">no photo</div>
+      {% endif %}
+    </a>
+    <div class="card-body">
+      <h3><a href="/artists/{{ r.a.id }}">{{ r.a.name }}</a></h3>
+      {% if r.a.shop_name %}<p class="muted small">{{ r.a.shop_name }}</p>{% endif %}
+      {% if r.tags %}
+        <div class="chips" style="margin:.35rem 0">
+          {% for t in r.tags[:4] %}<span class="chip-tag">{{ t }}</span>{% endfor %}
+        </div>
+      {% endif %}
+      <p class="small muted">
+        {{ r.who|map(attribute='name')|join(', ') }}
+        {{ 'has' if r.who|length == 1 else 'have' }} this one
+      </p>
+      <form method="post" action="/artists/{{ r.a.id }}/adopt">
+        <button class="btn btn-sm btn-primary" type="submit">Add to my library</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+  <div class="empty">
+    <h2>{{ 'Nothing matches' if q else 'Nothing to pick up' }}</h2>
+    <p class="muted">
+      {% if q %}No shared card matches &ldquo;{{ q }}&rdquo;.
+      {% else %}Everyone else's cards are already in your library, or nobody
+      else has added any yet.{% endif %}
+    </p>
+  </div>
+{% endif %}
+{% endblock %}
